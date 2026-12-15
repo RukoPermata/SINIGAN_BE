@@ -1,0 +1,119 @@
+services:
+  sinigan-be:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sinigan-be
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sinigan}:${POSTGRES_PASSWORD:-sinigan_secret}@postgres:5432/${POSTGRES_DB:-sinigan}
+      VALKEY_URL: redis://valkey:6379
+      JWT_SECRET: ${JWT_SECRET:-change-me-access-secret-min-32-chars}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-refresh-secret-min-32-chars}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-sinigan-uploads}
+      S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_PUBLIC_URL: ${S3_PUBLIC_URL:-https://sinigan-be.uwuu.dev/uploads}
+      CV_SERVICE_URL: ${CV_SERVICE_URL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - proxy
+      - sinigan-internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.sinigan-be.rule=Host(`sinigan-be.uwuu.dev`)"
+      - "traefik.http.routers.sinigan-be.entrypoints=websecure"
+      - "traefik.http.routers.sinigan-be.tls.certresolver=myresolver"
+      - "traefik.http.services.sinigan-be.loadbalancer.server.port=3000"
+      - "traefik.docker.network=proxy"
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: sinigan-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sinigan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sinigan_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-sinigan}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sinigan} -d ${POSTGRES_DB:-sinigan}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sinigan-internal
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: sinigan-valkey
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sinigan-internal
+
+  minio:
+    image: minio/minio:latest
+    container_name: sinigan-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sinigan-internal
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: sinigan-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
+      mc mb --ignore-existing local/${S3_BUCKET:-sinigan-uploads};
+      mc anonymous set download local/${S3_BUCKET:-sinigan-uploads};
+      exit 0;
+      "
+    networks:
+      - sinigan-internal
+
+networks:
+  proxy:
+    external: true
+  sinigan-internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  valkey_data:
+  minio_data:
