@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -96,8 +98,18 @@ export class QueryRoomsDto {
   @Min(1)
   minCapacity?: number;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Filter by active flag (true/false)' })
   @IsOptional()
+  // Parse explicitly before the global implicit conversion can coerce "false"
+  // or "0" into true. Query values arrive as strings; anything else is left
+  // untouched so @IsBoolean rejects it with 400.
+  @Transform(({ obj, key }) => {
+    const raw = (obj as Record<string, unknown>)[key];
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    return raw;
+  })
+  @IsIn([true, false], { message: 'isActive must be true or false' })
   @IsBoolean()
   isActive?: boolean;
 }

@@ -25,10 +25,9 @@ export class RoomsService {
   ) {}
 
   async findAll(query: QueryRoomsDto) {
-    const cacheKey = `${ROOMS_CACHE_PREFIX}list:${JSON.stringify(query)}`;
-    const cached = await this.valkey.get(cacheKey);
-    if (cached) return cached;
-
+    // Authoritative read: always hit the DB. A late cache fill after a write
+    // or a failed invalidation can only leave stale cache entries, never
+    // stale responses.
     const conditions = [];
     if (query.search) {
       const pattern = `%${query.search.trim()}%`;
@@ -55,15 +54,10 @@ export class RoomsService {
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(asc(rooms.name));
 
-    await this.valkey.set(cacheKey, result, 60);
     return result;
   }
 
   async findOne(id: string) {
-    const cacheKey = `${ROOMS_CACHE_PREFIX}detail:${id}`;
-    const cached = await this.valkey.get(cacheKey);
-    if (cached) return cached;
-
     const [room] = await this.dbService.db
       .select()
       .from(rooms)
@@ -74,7 +68,6 @@ export class RoomsService {
       throw new NotFoundException(`Room ${id} not found`);
     }
 
-    await this.valkey.set(cacheKey, room, 60);
     return room;
   }
 
