@@ -1,6 +1,6 @@
 import { Controller, Get, Param, Patch } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AuthUser, CurrentUser } from '../common/decorators/current-user.decorator';
+import { CurrentUser, type AuthUser } from '../common/decorators/current-user.decorator';
 import { NotificationsService } from './notifications.service';
 
 @ApiTags('Notifications')

@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { and, desc, eq, isNull, or } from 'drizzle-orm';
-import { AuthUser } from '../common/decorators/current-user.decorator';
+import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { DatabaseService } from '../database/database.service';
 import { blackoutPeriods, rooms } from '../database/schema';
 import {

@@ -7,7 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { and, eq, gte, lte, ne, or, sql } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
-import { AuthUser } from '../common/decorators/current-user.decorator';
+import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { DatabaseService } from '../database/database.service';
 import { bookings, users, UserRow } from '../database/schema';
 import {

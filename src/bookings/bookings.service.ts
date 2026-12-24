@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq, gte, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
-import { AuthUser } from '../common/decorators/current-user.decorator';
+import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { rangesOverlap, toMinutes } from '../common/utils/time.util';
 import { CvService } from '../cv/cv.service';
 import { DatabaseService } from '../database/database.service';
