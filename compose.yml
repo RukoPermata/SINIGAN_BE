@@ -84,7 +84,7 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9000/minio/health/live || curl -sf http://127.0.0.1:9000/minio/health/live || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -99,6 +99,7 @@ services:
         condition: service_healthy
     entrypoint: >
       /bin/sh -c "
+      export PATH="/opt/bin:$PATH";
       mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
       mc mb --ignore-existing local/${S3_BUCKET:-sinigan-uploads};
       mc anonymous set download local/${S3_BUCKET:-sinigan-uploads};
