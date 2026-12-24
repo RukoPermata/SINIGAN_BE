@@ -74,7 +74,7 @@ services:
       - sinigan-internal
 
   minio:
-    image: minio/minio:latest
+    image: netvark/minio:latest
     container_name: sinigan-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -92,7 +92,7 @@ services:
       - sinigan-internal
 
   minio-init:
-    image: minio/mc:latest
+    image: netvark/mc:latest
     container_name: sinigan-minio-init
     depends_on:
       minio:
