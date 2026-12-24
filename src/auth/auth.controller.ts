@@ -17,7 +17,7 @@ export class AuthController {
 
   @Public()
   @Post('register')
-  @ApiOperation({ summary: 'Register new student or admin account' })
+  @ApiOperation({ summary: 'Register a new student account' })
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
