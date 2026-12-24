@@ -2,6 +2,7 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -54,7 +55,7 @@ export class JwtAuthGuard implements CanActivate {
       });
 
       if (payload.jti) {
-        const blacklisted = await this.valkey.get<boolean>(`bl:${payload.jti}`);
+        const blacklisted = await this.valkey.getRequired<boolean>(`bl:${payload.jti}`);
         if (blacklisted) {
           throw new UnauthorizedException('Token has been revoked');
         }
@@ -71,7 +72,12 @@ export class JwtAuthGuard implements CanActivate {
       };
       return true;
     } catch (error) {
-      if (error instanceof UnauthorizedException) throw error;
+      if (
+        error instanceof UnauthorizedException ||
+        error instanceof ServiceUnavailableException
+      ) {
+        throw error;
+      }
       throw new UnauthorizedException('Invalid or expired access token');
     }
   }

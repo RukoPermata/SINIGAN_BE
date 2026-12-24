@@ -73,7 +73,7 @@ export class AuthService {
       ),
     ]);
 
-    await this.valkey.set(
+    await this.valkey.setRequired(
       `rt:${user.id}:${refreshJti}`,
       true,
       REFRESH_TTL_SECONDS,
@@ -178,12 +178,6 @@ export class AuthService {
     }
 
     const key = `rt:${payload.sub}:${payload.jti}`;
-    const exists = await this.valkey.get<boolean>(key);
-    if (!exists) {
-      throw new UnauthorizedException('Refresh token has been revoked');
-    }
-
-    await this.valkey.del(key);
 
     const [user] = await this.dbService.db
       .select()
@@ -195,18 +189,39 @@ export class AuthService {
       throw new UnauthorizedException('User not found or inactive');
     }
 
+    // Consume only after the user is known and the new session can be stored:
+    // an outage must never burn the last valid refresh credential.
     const tokens = await this.issueTokens(user);
+    const issuedKey = `rt:${user.id}:${this.jtiOf(tokens.refreshToken)}`;
+    let consumed: boolean | null;
+    try {
+      consumed = await this.valkey.take<boolean>(key);
+    } catch (error) {
+      await this.valkey.del(issuedKey);
+      throw error;
+    }
+    if (!consumed) {
+      await this.valkey.delRequired(issuedKey);
+      throw new UnauthorizedException('Refresh token has been revoked');
+    }
+
     return {
       user: this.sanitizeUser(user),
       ...tokens,
     };
   }
 
+  private jtiOf(refreshToken: string): string {
+    const decoded = this.jwtService.decode<{ jti?: string }>(refreshToken);
+    if (!decoded?.jti) throw new Error('Issued refresh token has no jti');
+    return decoded.jti;
+  }
+
   async logout(user: AuthUser, refreshToken?: string) {
     if (user.jti) {
       const nowSec = Math.floor(Date.now() / 1000);
       const ttl = user.exp ? Math.max(user.exp - nowSec, 60) : 900;
-      await this.valkey.set(`bl:${user.jti}`, true, ttl);
+      await this.valkey.setRequired(`bl:${user.jti}`, true, ttl);
     }
 
     if (refreshToken) {
@@ -219,7 +234,7 @@ export class AuthService {
           jti?: string;
         }>(refreshToken, { secret: refreshSecret });
         if (payload.jti) {
-          await this.valkey.del(`rt:${payload.sub}:${payload.jti}`);
+          await this.valkey.delRequired(`rt:${payload.sub}:${payload.jti}`);
         }
       } catch {
         // Ignore invalid refresh token during logout
