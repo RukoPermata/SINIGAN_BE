@@ -206,10 +206,36 @@ export class RoomsService {
 
   async remove(id: string) {
     await this.findOne(id);
-    await this.dbService.db.delete(rooms).where(eq(rooms.id, id));
+    try {
+      await this.dbService.db.delete(rooms).where(eq(rooms.id, id));
+    } catch (error) {
+      if (isBookingHistoryRestriction(error)) {
+        throw new ConflictException(
+          `Room ${id} has booking history and cannot be deleted`,
+        );
+      }
+      throw error;
+    }
+    const [remaining] = await this.dbService.db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(eq(rooms.id, id))
+      .limit(1);
+    if (remaining) {
+      throw new ConflictException(`Room ${id} could not be deleted`);
+    }
     await this.valkey.delByPrefix(ROOMS_CACHE_PREFIX);
-    return { deleted: true, id };
+    return { id, deleted: true };
   }
 }
 
 import { isNull as sqlIsNull } from 'drizzle-orm';
+
+/** PostgreSQL foreign-key violation caused by booking history (`onDelete: restrict`). */
+function isBookingHistoryRestriction(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code !== '23503') return false;
+  const constraint = (error as { constraint?: unknown } | null)?.constraint;
+  if (typeof constraint !== 'string' || constraint.length === 0) return true;
+  return constraint.includes('booking');
+}
