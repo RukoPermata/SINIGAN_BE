@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
@@ -69,6 +70,18 @@ export class RefreshTokenDto {
 
 export class UpdatePreferencesDto {
   @ApiProperty({ example: true })
+  // Bypass the global implicit conversion so the JSON type is validated as sent.
+  @Transform(({ obj, key }) => (obj as Record<string, unknown>)[key])
   @IsBoolean()
   notificationsEnabled!: boolean;
+}
+
+export class LogoutDto {
+  @ApiPropertyOptional({ description: 'Refresh token to revoke alongside the access token' })
+  // Bypass implicit conversion so non-string token types are rejected, not coerced.
+  @Transform(({ obj, key }) => (obj as Record<string, unknown>)[key])
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  refreshToken?: string;
 }

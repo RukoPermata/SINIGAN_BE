@@ -5,6 +5,7 @@ import { Public } from '../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import {
   LoginDto,
+  LogoutDto,
   RefreshTokenDto,
   RegisterDto,
   UpdatePreferencesDto,
@@ -39,11 +40,8 @@ export class AuthController {
   @ApiBearerAuth()
   @Post('logout')
   @ApiOperation({ summary: 'Revoke current access and refresh tokens' })
-  logout(
-    @CurrentUser() user: AuthUser,
-    @Body() body?: Partial<RefreshTokenDto>,
-  ) {
-    return this.authService.logout(user, body?.refreshToken);
+  logout(@CurrentUser() user: AuthUser, @Body() dto: LogoutDto) {
+    return this.authService.logout(user, dto.refreshToken);
   }
 
   @ApiBearerAuth()
