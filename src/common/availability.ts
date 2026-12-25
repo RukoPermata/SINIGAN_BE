@@ -8,6 +8,7 @@ import {
   rooms,
 } from '../database/schema';
 import {
+  isPastStart,
   isValidCivilDate,
   isValidInterval,
   rangesOverlap,
@@ -151,7 +152,8 @@ export async function readRoomOccupancy(
  * may cover the date, and no active class or approved booking may overlap.
  *
  * Adjacent intervals are free of each other; `[start, end)` excludes its end.
- * `excludeBookingId` lets an approval check its own slot.
+ * `excludeBookingId` lets an approval check its own slot. A start already in
+ * the past by campus time is refused for fresh commands.
  */
 export async function assertSlotFree(
   executor: OccupancyExecutor,
@@ -160,10 +162,16 @@ export async function assertSlotFree(
   startTime: string,
   endTime: string,
   excludeBookingId?: string,
+  now: Date = new Date(),
 ): Promise<RoomOccupancy> {
   if (!isValidInterval(startTime, endTime)) {
     throw new BadRequestException(
       'startTime and endTime must be valid HH:mm with start before end',
+    );
+  }
+  if (isPastStart(civilDate, startTime, now)) {
+    throw new BadRequestException(
+      `startTime ${startTime} on ${civilDate} (Asia/Jakarta) is already past`,
     );
   }
   const occupancy = await readRoomOccupancy(executor, roomId, civilDate, {

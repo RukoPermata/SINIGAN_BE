@@ -8,7 +8,8 @@ import {
 import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
-import { assertSlotFree } from '../common/availability';
+import { assertCivilDate, assertSlotFree } from '../common/availability';
+import { wibCivilDate } from '../common/utils/time.util';
 import { CvService } from '../cv/cv.service';
 import { DatabaseService } from '../database/database.service';
 import { bookings, rooms, users } from '../database/schema';
@@ -119,7 +120,10 @@ export class BookingsService {
   }
 
   async create(dto: CreateBookingDto, user: AuthUser) {
-    const dateStr = dto.date.slice(0, 10);
+    // A legacy caller omitting the calendar date means today in Asia/Jakarta.
+    const dateStr = assertCivilDate(
+      dto.date === undefined ? wibCivilDate() : dto.date.slice(0, 10),
+    );
     const occupancy = await assertSlotFree(
       this.dbService.db,
       dto.roomId,

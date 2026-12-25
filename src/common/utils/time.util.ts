@@ -94,3 +94,34 @@ export function wibMonthBounds(instant: Date = new Date()): {
 export function formatDateOnly(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
+
+/**
+ * The UTC instant of a WIB wall-clock civil date + time.
+ *
+ * Asia/Jakarta is UTC+07:00 with no daylight saving, so the instant is the
+ * civil wall-clock minus seven hours. Returns null for invalid input.
+ */
+export function wibStartInstant(civilDate: string, time: string): Date | null {
+  if (!isValidCivilDate(civilDate)) return null;
+  const minutes = parseTimeMinutes(time);
+  if (minutes === null) return null;
+  const [year, month, day] = civilDate.split('-').map(Number);
+  return new Date(
+    Date.UTC(year, month - 1, day, Math.floor(minutes / 60), minutes % 60) -
+      WIB_OFFSET_MS,
+  );
+}
+
+/**
+ * Whether the WIB start of a civil date + time has already been reached at
+ * [now]. Past starts are refused for new writes, independent of device zone.
+ */
+export function isPastStart(
+  civilDate: string,
+  time: string,
+  now: Date = new Date(),
+): boolean {
+  const start = wibStartInstant(civilDate, time);
+  if (start === null) return false;
+  return start.getTime() <= now.getTime();
+}

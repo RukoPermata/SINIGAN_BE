@@ -1,6 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  IsDateString,
   IsIn,
   IsNotEmpty,
   IsOptional,
@@ -8,22 +7,32 @@ import {
   Matches,
 } from 'class-validator';
 
+/** Strict `HH:mm` from 00:00 through 23:59; rejects 24:00, 99:99 and 12:60. */
+export const HHMM_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Strict civil calendar date `YYYY-MM-DD` (validated further in the service). */
+export const CIVIL_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
 export class CreateBookingDto {
   @ApiProperty({ example: 'room-tult-0701' })
   @IsString()
   @IsNotEmpty()
   roomId!: string;
 
-  @ApiProperty({ example: '2026-12-20', description: 'YYYY-MM-DD' })
-  @IsDateString()
-  date!: string;
+  @ApiPropertyOptional({
+    example: '2026-12-20',
+    description: 'YYYY-MM-DD civil date; omitted means today in Asia/Jakarta',
+  })
+  @IsOptional()
+  @Matches(CIVIL_DATE_PATTERN, { message: 'date must be YYYY-MM-DD' })
+  date?: string;
 
   @ApiProperty({ example: '09:00' })
-  @Matches(/^\d{2}:\d{2}$/, { message: 'startTime must be HH:mm' })
+  @Matches(HHMM_PATTERN, { message: 'startTime must be HH:mm (00:00-23:59)' })
   startTime!: string;
 
   @ApiProperty({ example: '11:30' })
-  @Matches(/^\d{2}:\d{2}$/, { message: 'endTime must be HH:mm' })
+  @Matches(HHMM_PATTERN, { message: 'endTime must be HH:mm (00:00-23:59)' })
   endTime!: string;
 
   @ApiProperty({ example: 'Additional Tutorial for OOP' })
