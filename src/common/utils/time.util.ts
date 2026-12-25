@@ -89,6 +89,27 @@ export function wibMonthBounds(instant: Date = new Date()): {
 }
 
 /**
+ * Normalizes a stored civil `date` column value to `YYYY-MM-DD`.
+ *
+ * `drizzle-orm/bun-sql` returns a `date` column as a `Date` at UTC midnight
+ * even when the column is declared `mode: 'string'`, so a stored civil date
+ * must be normalized before it is used as one. A string is already civil; a
+ * `Date` is its UTC calendar day (the value is stored at UTC midnight, so no
+ * zone conversion is applied). Returns null for anything else.
+ */
+export function civilDateOf(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const head = value.slice(0, 10);
+    return isValidCivilDate(head) ? head : null;
+  }
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    return value.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+/**
  * Format an instant as YYYY-MM-DD in UTC (audit timestamps remain instants).
  */
 export function formatDateOnly(date: Date): string {

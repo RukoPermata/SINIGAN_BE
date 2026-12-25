@@ -18,6 +18,7 @@ import {
   lockRow,
 } from '../common/availability';
 import {
+  civilDateOf,
   isPastStart,
   wibCivilDate,
   wibMonthBounds,
@@ -164,7 +165,10 @@ export class BookingsService {
       userId: row.booking.userId,
       userName: row.userName ?? '',
       userNim: row.userNim ?? '',
-      date: row.booking.bookingDate,
+      // The stored civil date may arrive as a Date (bun-sql returns date
+      // columns as UTC-midnight Date even in string mode); always emit the
+      // civil `YYYY-MM-DD` the contract promises.
+      date: civilDateOf(row.booking.bookingDate) ?? '',
       startTime: row.booking.startTime,
       endTime: row.booking.endTime,
       purpose: row.booking.purpose,
@@ -660,7 +664,8 @@ export class BookingsService {
         );
       }
       // The booking's WIB end must have been reached before any decision.
-      if (!isPastStart(row.bookingDate, row.endTime, this.clock())) {
+      const civil = civilDateOf(row.bookingDate);
+      if (civil === null || !isPastStart(civil, row.endTime, this.clock())) {
         throw new ConflictException(
           `Booking ${id} has not ended yet (${row.endTime} Asia/Jakarta)`,
         );
