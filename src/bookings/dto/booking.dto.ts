@@ -46,8 +46,15 @@ export class RejectBookingDto {
   @ApiProperty({ example: 'Room is under maintenance' })
   @IsString()
   @IsNotEmpty()
+  @Matches(/\S/, { message: 'rejectionReason must not be blank' })
   rejectionReason!: string;
 }
+
+/**
+ * Approve takes an empty object: the endpoint carries no decision payload, so
+ * any supplied field is an unknown key and is refused by the global pipe.
+ */
+export class ApproveBookingDto {}
 
 export class UpdateBookingPhotosDto {
   @ApiPropertyOptional()

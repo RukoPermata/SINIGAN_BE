@@ -363,7 +363,12 @@ export class BookingsService {
 
   async reject(id: string, dto: RejectBookingDto, admin: AuthUser) {
     const existing = await this.findOne(id, admin);
-    const reason = dto.rejectionReason.trim() || 'Does not meet requirements';
+    // A rejection reason must be present and nonblank after trimming; it is
+    // never replaced with a default the admin did not write.
+    const reason = (dto.rejectionReason ?? '').trim();
+    if (reason.length === 0) {
+      throw new BadRequestException('rejectionReason must not be blank');
+    }
 
     await this.dbService.db.transaction(async (tx) => {
       await serializeRoom(tx, existing.roomId);

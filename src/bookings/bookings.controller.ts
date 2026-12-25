@@ -23,6 +23,7 @@ import { CurrentUser, type AuthUser } from '../common/decorators/current-user.de
 import { Roles } from '../common/decorators/roles.decorator';
 import { BookingsService } from './bookings.service';
 import {
+  ApproveBookingDto,
   CreateBookingDto,
   InspectBookingDto,
   QueryBookingsDto,
@@ -64,7 +65,11 @@ export class BookingsController {
   @Roles('admin')
   @Patch(':id/approve')
   @ApiOperation({ summary: 'Approve a booking request (Admin)' })
-  approve(@Param('id') id: string, @CurrentUser() admin: AuthUser) {
+  approve(
+    @Param('id') id: string,
+    @Body() _dto: ApproveBookingDto,
+    @CurrentUser() admin: AuthUser,
+  ) {
     return this.bookingsService.approve(id, admin);
   }
 
