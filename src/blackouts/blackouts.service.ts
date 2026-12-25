@@ -5,6 +5,11 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq, isNull, or } from 'drizzle-orm';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
+import {
+  closureDateToStored,
+  formatClosureDate,
+  parseClosureDateInput,
+} from '../common/utils/closure-date';
 import { DatabaseService } from '../database/database.service';
 import { blackoutPeriods, rooms } from '../database/schema';
 import {
@@ -38,13 +43,16 @@ export class BlackoutsService {
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(desc(blackoutPeriods.startDate));
 
-    return rows.map((r) => ({
-      ...r.blackout,
-      roomName: r.blackout.roomId ? (r.roomName ?? '') : 'All Campus Rooms',
-    }));
+    return Promise.all(
+      rows.map((r) => this.toRow(r.blackout, r.roomName)),
+    );
   }
 
   async findOne(id: string) {
+    return this.toRow(await this.findRaw(id));
+  }
+
+  private async findRaw(id: string) {
     const [row] = await this.dbService.db
       .select()
       .from(blackoutPeriods)
@@ -54,55 +62,116 @@ export class BlackoutsService {
     return row;
   }
 
+  private formatDates<T extends { startDate: Date; endDate: Date }>(row: T) {
+    return {
+      ...row,
+      startDate: formatClosureDate(row.startDate),
+      endDate: formatClosureDate(row.endDate),
+    };
+  }
+
+  private async roomNameFor(roomId: string | null): Promise<string | null> {
+    if (!roomId) return null;
+    const [room] = await this.dbService.db
+      .select({ name: rooms.name })
+      .from(rooms)
+      .where(eq(rooms.id, roomId))
+      .limit(1);
+    return room?.name ?? '';
+  }
+
+  private async toRow(
+    row: typeof blackoutPeriods.$inferSelect,
+    roomName?: string | null,
+  ) {
+    if (!row.roomId) {
+      return { ...this.formatDates(row), roomName: 'All Campus Rooms' };
+    }
+    return {
+      ...this.formatDates(row),
+      roomName: roomName ?? (await this.roomNameFor(row.roomId)),
+    };
+  }
+
   async create(dto: CreateBlackoutDto, user: AuthUser) {
-    const start = new Date(dto.startDate);
-    const end = new Date(dto.endDate);
-    if (start >= end) {
-      throw new BadRequestException('endDate must be after startDate');
+    const start = parseClosureDateInput(dto.startDate);
+    const end = parseClosureDateInput(dto.endDate);
+    if (start > end) {
+      throw new BadRequestException('endDate must not be before startDate');
     }
 
-    if (dto.roomId) {
+    const roomId = dto.roomId === undefined ? null : dto.roomId;
+    if (roomId !== null && !roomId.trim()) {
+      throw new BadRequestException('roomId must not be blank');
+    }
+    if (roomId) {
       const [room] = await this.dbService.db
         .select({ id: rooms.id })
         .from(rooms)
-        .where(eq(rooms.id, dto.roomId))
+        .where(eq(rooms.id, roomId))
         .limit(1);
-      if (!room) throw new NotFoundException(`Room ${dto.roomId} not found`);
+      if (!room) throw new NotFoundException(`Room ${roomId} not found`);
     }
 
     const [created] = await this.dbService.db
       .insert(blackoutPeriods)
       .values({
         id: `bo-${Bun.randomUUIDv7()}`,
-        roomId: dto.roomId ?? null,
+        roomId,
         title: dto.title.trim(),
         reason: dto.reason.trim(),
-        startDate: start,
-        endDate: end,
+        startDate: closureDateToStored(start),
+        endDate: closureDateToStored(end),
         isActive: dto.isActive ?? true,
         createdBy: dto.createdBy?.trim() || user.name,
       })
       .returning();
 
-    return created;
+    return this.toRow(created);
   }
 
   async update(id: string, dto: UpdateBlackoutDto) {
-    const existing = await this.findOne(id);
-    const start = dto.startDate ? new Date(dto.startDate) : existing.startDate;
-    const end = dto.endDate ? new Date(dto.endDate) : existing.endDate;
-    if (start >= end) {
-      throw new BadRequestException('endDate must be after startDate');
+    const existing = await this.findRaw(id);
+    const start =
+      dto.startDate !== undefined
+        ? parseClosureDateInput(dto.startDate)
+        : formatClosureDate(existing.startDate);
+    const end =
+      dto.endDate !== undefined
+        ? parseClosureDateInput(dto.endDate)
+        : formatClosureDate(existing.endDate);
+    if (start > end) {
+      throw new BadRequestException('endDate must not be before startDate');
+    }
+
+    const roomId =
+      dto.roomId !== undefined
+        ? dto.roomId === null || dto.roomId.trim() === ''
+          ? null
+          : dto.roomId
+        : undefined;
+    if (dto.roomId !== undefined && dto.roomId !== null && !dto.roomId.trim()) {
+      throw new BadRequestException('roomId must not be blank');
+    }
+    if (roomId) {
+      const [room] = await this.dbService.db
+        .select({ id: rooms.id })
+        .from(rooms)
+        .where(eq(rooms.id, roomId))
+        .limit(1);
+      if (!room) throw new NotFoundException(`Room ${roomId} not found`);
     }
 
     const [updated] = await this.dbService.db
       .update(blackoutPeriods)
       .set({
-        ...(dto.roomId !== undefined ? { roomId: dto.roomId } : {}),
+        ...(roomId !== undefined ? { roomId } : {}),
         ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
         ...(dto.reason !== undefined ? { reason: dto.reason.trim() } : {}),
-        ...(dto.startDate !== undefined ? { startDate: start } : {}),
-        ...(dto.endDate !== undefined ? { endDate: end } : {}),
+        ...(dto.startDate !== undefined
+          ? { startDate: closureDateToStored(start) }
+          : {}),
+        ...(dto.endDate !== undefined ? { endDate: closureDateToStored(end) } : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
         ...(dto.createdBy !== undefined ? { createdBy: dto.createdBy.trim() } : {}),
         updatedAt: new Date(),
@@ -110,21 +179,21 @@ export class BlackoutsService {
       .where(eq(blackoutPeriods.id, id))
       .returning();
 
-    return updated;
+    return this.toRow(updated);
   }
 
   async toggleStatus(id: string) {
-    const existing = await this.findOne(id);
+    const existing = await this.findRaw(id);
     const [updated] = await this.dbService.db
       .update(blackoutPeriods)
       .set({ isActive: !existing.isActive, updatedAt: new Date() })
       .where(eq(blackoutPeriods.id, id))
       .returning();
-    return updated;
+    return this.toRow(updated);
   }
 
   async remove(id: string) {
-    await this.findOne(id);
+    await this.findRaw(id);
     await this.dbService.db
       .delete(blackoutPeriods)
       .where(eq(blackoutPeriods.id, id));

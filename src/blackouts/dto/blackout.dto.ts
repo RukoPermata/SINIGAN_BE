@@ -1,7 +1,6 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import {
   IsBoolean,
-  IsDateString,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -26,12 +25,18 @@ export class CreateBlackoutDto {
   @IsNotEmpty()
   reason!: string;
 
-  @ApiProperty({ example: '2026-04-14T00:00:00Z' })
-  @IsDateString()
+  @ApiProperty({
+    example: '2026-04-14',
+    description: 'Inclusive WIB civil date (YYYY-MM-DD); legacy midnight timestamps are mapped',
+  })
+  @IsString()
   startDate!: string;
 
-  @ApiProperty({ example: '2026-04-25T23:59:59Z' })
-  @IsDateString()
+  @ApiProperty({
+    example: '2026-04-25',
+    description: 'Inclusive WIB civil date (YYYY-MM-DD)',
+  })
+  @IsString()
   endDate!: string;
 
   @ApiPropertyOptional({ default: true })
