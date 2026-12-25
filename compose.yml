@@ -21,6 +21,14 @@ services:
       S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_PUBLIC_URL: ${S3_PUBLIC_URL:-https://sinigan-be.uwuu.dev/uploads}
+      # Isolated, write-once evidence storage. Controlled booking
+      # photos live in their own bucket with its own credentials, versioning
+      # and object lock, so a reference cannot be made to serve other bytes.
+      S3_EVIDENCE_ENDPOINT: http://minio:9000
+      S3_EVIDENCE_BUCKET: ${S3_EVIDENCE_BUCKET:-sinigan-evidence}
+      S3_EVIDENCE_ACCESS_KEY_ID: ${S3_EVIDENCE_ACCESS_KEY_ID:-sinigan-evidence}
+      S3_EVIDENCE_SECRET_ACCESS_KEY: ${S3_EVIDENCE_SECRET_ACCESS_KEY:-sinigan-evidence-secret}
+      S3_EVIDENCE_PUBLIC_URL: ${S3_EVIDENCE_PUBLIC_URL:-https://sinigan-be.uwuu.dev/evidence}
       CV_SERVICE_URL: ${CV_SERVICE_URL:-}
     depends_on:
       postgres:
@@ -102,6 +110,9 @@ services:
       mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin};
       mc mb --ignore-existing local/${S3_BUCKET:-sinigan-uploads};
       mc anonymous set download local/${S3_BUCKET:-sinigan-uploads};
+      mc mb --ignore-existing --with-lock local/${S3_EVIDENCE_BUCKET:-sinigan-evidence};
+      mc version enable local/${S3_EVIDENCE_BUCKET:-sinigan-evidence};
+      mc anonymous set download local/${S3_EVIDENCE_BUCKET:-sinigan-evidence};
       exit 0;
       "
     networks:
