@@ -1,18 +1,10 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { and, asc, eq, gte, ilike, lte, or } from 'drizzle-orm';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { and, asc, eq, gte, ilike, or } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
+import { readRoomOccupancy } from '../common/availability';
+import { wibCivilDate } from '../common/utils/time.util';
 import { DatabaseService } from '../database/database.service';
-import {
-  blackoutPeriods,
-  bookings,
-  regularSchedules,
-  rooms,
-} from '../database/schema';
+import { rooms } from '../database/schema';
 import { CreateRoomDto, QueryRoomsDto, UpdateRoomDto } from './dto/room.dto';
 
 const ROOMS_CACHE_PREFIX = 'rooms:';
@@ -72,64 +64,20 @@ export class RoomsService {
   }
 
   async getAvailability(id: string, dateStr?: string) {
-    const room = await this.findOne(id);
-    const targetDate = dateStr ?? new Date().toISOString().slice(0, 10);
-    const parsedDate = new Date(`${targetDate}T00:00:00Z`);
-    if (Number.isNaN(parsedDate.getTime())) {
-      throw new BadRequestException('Invalid date format, expected YYYY-MM-DD');
-    }
-
-    // JS getUTCDay(): 0 = Sunday ... 6 = Saturday -> convert to 1 = Mon ... 7 = Sun
-    const jsDay = parsedDate.getUTCDay();
-    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
-
-    const dayStart = new Date(`${targetDate}T00:00:00.000Z`);
-    const dayEnd = new Date(`${targetDate}T23:59:59.999Z`);
-
-    const [activeBlackouts, schedules, approvedBookings] = await Promise.all([
-      this.dbService.db
-        .select()
-        .from(blackoutPeriods)
-        .where(
-          and(
-            eq(blackoutPeriods.isActive, true),
-            or(eq(blackoutPeriods.roomId, id), sqlIsNull(blackoutPeriods.roomId)),
-            lte(blackoutPeriods.startDate, dayEnd),
-            gte(blackoutPeriods.endDate, dayStart),
-          ),
-        ),
-      this.dbService.db
-        .select()
-        .from(regularSchedules)
-        .where(
-          and(
-            eq(regularSchedules.roomId, id),
-            eq(regularSchedules.isActive, true),
-            eq(regularSchedules.dayOfWeek, dayOfWeek),
-          ),
-        )
-        .orderBy(asc(regularSchedules.startTime)),
-      this.dbService.db
-        .select()
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.roomId, id),
-            eq(bookings.status, 'approved'),
-            eq(bookings.bookingDate, targetDate),
-          ),
-        )
-        .orderBy(asc(bookings.startTime)),
-    ]);
-
+    const targetDate = dateStr ?? wibCivilDate();
+    const occupancy = await readRoomOccupancy(
+      this.dbService.db,
+      id,
+      targetDate,
+    );
     return {
-      room,
-      date: targetDate,
-      dayOfWeek,
-      isBlockedByBlackout: activeBlackouts.length > 0,
-      blackouts: activeBlackouts,
-      regularSchedules: schedules,
-      approvedBookings,
+      room: occupancy.room,
+      date: occupancy.date,
+      dayOfWeek: occupancy.dayOfWeek,
+      isBlockedByBlackout: occupancy.isBlockedByBlackout,
+      blackouts: occupancy.blackouts,
+      regularSchedules: occupancy.regularSchedules,
+      approvedBookings: occupancy.approvedBookings,
     };
   }
 
@@ -221,8 +169,6 @@ export class RoomsService {
     return { id, deleted: true };
   }
 }
-
-import { isNull as sqlIsNull } from 'drizzle-orm';
 
 /** PostgreSQL foreign-key violation caused by booking history (`onDelete: restrict`). */
 function isBookingHistoryRestriction(error: unknown): boolean {

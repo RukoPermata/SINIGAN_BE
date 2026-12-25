@@ -5,19 +5,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq, gte, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
-import { rangesOverlap, toMinutes } from '../common/utils/time.util';
+import { assertSlotFree } from '../common/availability';
 import { CvService } from '../cv/cv.service';
 import { DatabaseService } from '../database/database.service';
-import {
-  blackoutPeriods,
-  bookings,
-  regularSchedules,
-  rooms,
-  users,
-} from '../database/schema';
+import { bookings, rooms, users } from '../database/schema';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StorageService } from '../storage/storage.service';
 import {
@@ -124,103 +118,16 @@ export class BookingsService {
     return this.mapBookingRow(row);
   }
 
-  private async assertSlotAvailable(
-    roomId: string,
-    dateStr: string,
-    startTime: string,
-    endTime: string,
-    excludeBookingId?: string,
-  ) {
-    const startMin = toMinutes(startTime);
-    const endMin = toMinutes(endTime);
-    if (startMin >= endMin) {
-      throw new BadRequestException('endTime must be after startTime');
-    }
-
-    const [room] = await this.dbService.db
-      .select()
-      .from(rooms)
-      .where(eq(rooms.id, roomId))
-      .limit(1);
-
-    if (!room) throw new NotFoundException(`Room ${roomId} not found`);
-    if (!room.isActive) {
-      throw new BadRequestException(`Room ${room.name} is currently inactive`);
-    }
-
-    const dayStart = new Date(`${dateStr}T00:00:00.000Z`);
-    const dayEnd = new Date(`${dateStr}T23:59:59.999Z`);
-    const jsDay = dayStart.getUTCDay();
-    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
-
-    const [blackouts, schedules, existingBookings] = await Promise.all([
-      this.dbService.db
-        .select()
-        .from(blackoutPeriods)
-        .where(
-          and(
-            eq(blackoutPeriods.isActive, true),
-            or(eq(blackoutPeriods.roomId, roomId), isNull(blackoutPeriods.roomId)),
-            lte(blackoutPeriods.startDate, dayEnd),
-            gte(blackoutPeriods.endDate, dayStart),
-          ),
-        ),
-      this.dbService.db
-        .select()
-        .from(regularSchedules)
-        .where(
-          and(
-            eq(regularSchedules.roomId, roomId),
-            eq(regularSchedules.isActive, true),
-            eq(regularSchedules.dayOfWeek, dayOfWeek),
-          ),
-        ),
-      this.dbService.db
-        .select()
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.roomId, roomId),
-            eq(bookings.status, 'approved'),
-            eq(bookings.bookingDate, dateStr),
-            ...(excludeBookingId ? [ne(bookings.id, excludeBookingId)] : []),
-          ),
-        ),
-    ]);
-
-    if (blackouts.length > 0) {
-      throw new ConflictException(
-        `Room is blocked by blackout: ${blackouts[0].title}`,
-      );
-    }
-
-    for (const s of schedules) {
-      if (rangesOverlap(startMin, endMin, toMinutes(s.startTime), toMinutes(s.endTime))) {
-        throw new ConflictException(
-          `Conflicts with regular class ${s.courseCode} (${s.startTime}-${s.endTime})`,
-        );
-      }
-    }
-
-    for (const b of existingBookings) {
-      if (rangesOverlap(startMin, endMin, toMinutes(b.startTime), toMinutes(b.endTime))) {
-        throw new ConflictException(
-          `Conflicts with approved booking (${b.startTime}-${b.endTime})`,
-        );
-      }
-    }
-
-    return room;
-  }
-
   async create(dto: CreateBookingDto, user: AuthUser) {
     const dateStr = dto.date.slice(0, 10);
-    const room = await this.assertSlotAvailable(
+    const occupancy = await assertSlotFree(
+      this.dbService.db,
       dto.roomId,
       dateStr,
       dto.startTime,
       dto.endTime,
     );
+    const room = occupancy.room;
 
     if (user.role === 'student') {
       const target = new Date(`${dateStr}T00:00:00Z`);
@@ -282,7 +189,8 @@ export class BookingsService {
 
   async approve(id: string, admin: AuthUser) {
     const existing = await this.findOne(id, admin);
-    await this.assertSlotAvailable(
+    await assertSlotFree(
+      this.dbService.db,
       existing.roomId,
       existing.date,
       existing.startTime,
