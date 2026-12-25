@@ -57,12 +57,18 @@ export class RejectBookingDto {
 export class ApproveBookingDto {}
 
 export class UpdateBookingPhotosDto {
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Controlled evidence reference (`<evidence base>/bookings/<id>/<kind>/<sha256>.<ext>`)',
+  })
   @IsOptional()
   @IsString()
   beforePhotoUrl?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Controlled evidence reference (`<evidence base>/bookings/<id>/<kind>/<sha256>.<ext>`)',
+  })
   @IsOptional()
   @IsString()
   afterPhotoUrl?: string;
@@ -77,6 +83,15 @@ export class InspectBookingDto {
   @IsOptional()
   @IsString()
   inspectionNotes?: string;
+
+  @ApiPropertyOptional({
+    example: 'e96d2f22-7441-4a7d-b24a-0d6ab009d472',
+    description:
+      'The opaque evidence revision the admin actually displayed. Required once the E1 cutoff is enabled.',
+  })
+  @IsOptional()
+  @IsString()
+  evidenceRevision?: string;
 }
 
 export class QueryBookingsDto {

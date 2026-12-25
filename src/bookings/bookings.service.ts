@@ -39,6 +39,15 @@ const MONTHLY_LIMIT = 10;
 type BookingReader = Pick<DrizzleDB, 'select'>;
 
 /**
+ * A fresh opaque revision for one version of an ordered before/after pair. It
+ * identifies evidence, not eligibility: every accepted photo write mints a new
+ * one, so an older revision can never authorize a decision on newer photos.
+ */
+export function newEvidenceRevision(): string {
+  return Bun.randomUUIDv7();
+}
+
+/**
  * Normalizes an `Idempotency-Key` header: trims and rejects an empty or
  * oversized value. Returns null when the header is absent, which keeps the
  * keyless compatibility path during rollout.
@@ -406,10 +415,13 @@ export class BookingsService {
   }
 
   async updatePhotos(id: string, dto: UpdateBookingPhotosDto, user: AuthUser) {
+    // Owner/admin access and the 404 keep their existing rules.
     const existing = await this.findOne(id, user);
+
+    // CV work happens before the transaction: no external call runs inside a
+    // database transaction.
     let predictedLayout = existing.predictedLayout;
     let cvConfidence = existing.cvConfidence;
-
     if (dto.afterPhotoUrl) {
       const [room] = await this.dbService.db
         .select({ targetLayout: rooms.targetLayout })
@@ -425,22 +437,93 @@ export class BookingsService {
       cvConfidence = cv.cvConfidence;
     }
 
-    await this.dbService.db
-      .update(bookings)
-      .set({
-        ...(dto.beforePhotoUrl !== undefined
-          ? { beforePhotoUrl: dto.beforePhotoUrl }
-          : {}),
-        ...(dto.afterPhotoUrl !== undefined
-          ? { afterPhotoUrl: dto.afterPhotoUrl }
-          : {}),
-        predictedLayout,
-        cvConfidence,
-        updatedAt: new Date(),
-      })
-      .where(eq(bookings.id, id));
+    // Trust is a storage read, so it is resolved here and only *looked up*
+    // inside the transaction. The resulting pair comes from the transaction's
+    // own row, so a photo changed by another writer is never assumed trusted.
+    const evidenceChanged =
+      dto.beforePhotoUrl !== undefined || dto.afterPhotoUrl !== undefined;
+    const trusted = new Map<string, boolean>();
+    if (evidenceChanged) {
+      const candidates = [
+        dto.beforePhotoUrl ?? existing.beforePhotoUrl,
+        dto.afterPhotoUrl ?? existing.afterPhotoUrl,
+      ];
+      for (const candidate of candidates) {
+        if (candidate === null || candidate === undefined) continue;
+        if (trusted.has(candidate)) continue;
+        trusted.set(
+          candidate,
+          await this.storageService.isTrustedEvidenceReference(candidate),
+        );
+      }
+    }
 
-    return this.findOne(id, user);
+    const confirmed = await this.dbService.db.transaction(async (tx) => {
+      // Serialize both photo writers with each other and with finalization.
+      await lockRow(tx, 'bookings', id);
+      const [row] = await tx
+        .select()
+        .from(bookings)
+        .where(eq(bookings.id, id))
+        .limit(1);
+      if (!row) throw new NotFoundException(`Booking ${id} not found`);
+
+      // A verified or flagged inspection is closed: neither writer may change
+      // its pair or its revision.
+      if (row.inspectionStatus !== 'pending') {
+        throw new ConflictException(
+          `Booking ${id} inspection is already ${row.inspectionStatus}`,
+        );
+      }
+
+      const pair = [
+        dto.beforePhotoUrl !== undefined ? dto.beforePhotoUrl : row.beforePhotoUrl,
+        dto.afterPhotoUrl !== undefined ? dto.afterPhotoUrl : row.afterPhotoUrl,
+      ];
+      const completeTrustedPair =
+        pair.every(
+          (url) =>
+            (url ?? '').trim().length > 0 && trusted.get(url as string) === true,
+        );
+
+      const updated = await tx
+        .update(bookings)
+        .set({
+          ...(dto.beforePhotoUrl !== undefined
+            ? { beforePhotoUrl: dto.beforePhotoUrl }
+            : {}),
+          ...(dto.afterPhotoUrl !== undefined
+            ? { afterPhotoUrl: dto.afterPhotoUrl }
+            : {}),
+          predictedLayout,
+          cvConfidence,
+          // A fresh revision for each complete trusted pair, even when an
+          // earlier pair is restored; otherwise the revision is cleared. An
+          // edit that leaves the evidence untouched preserves the revision.
+          evidenceRevision: evidenceChanged
+            ? completeTrustedPair
+              ? newEvidenceRevision()
+              : null
+            : row.evidenceRevision,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(eq(bookings.id, id), eq(bookings.inspectionStatus, 'pending')),
+        )
+        .returning();
+      if (updated.length === 0) {
+        throw new ConflictException(
+          `Booking ${id} inspection is no longer pending`,
+        );
+      }
+
+      // Both URLs and the revision come from one snapshot, read inside the
+      // transaction that wrote them.
+      return this.readBooking(id, tx);
+    });
+
+    await this.invalidateStats();
+    return confirmed;
   }
 
   async uploadPhoto(
@@ -451,9 +534,15 @@ export class BookingsService {
     user: AuthUser,
   ) {
     await this.findOne(id, user);
-    const ext = mimetype.split('/')[1] || 'jpg';
-    const key = `bookings/${id}/${type}-${Bun.randomUUIDv7()}.${ext}`;
-    const { url } = await this.storageService.uploadBuffer(key, buffer, mimetype);
+    // The storage call is outside the transaction, and the photo write below
+    // rechecks eligibility when it lands, so a slow upload cannot slip past a
+    // decision recorded in the meantime.
+    const { url } = await this.storageService.uploadEvidencePhoto(
+      id,
+      type,
+      buffer,
+      mimetype,
+    );
 
     return this.updatePhotos(
       id,
@@ -526,6 +615,10 @@ export class BookingsService {
           inspectionNotes: notes,
           inspectedBy: admin.id,
           inspectedAt: decidedAt,
+          // An unversioned decision carries no proof that the displayed pair
+          // was reviewed, so it is recorded as a legacy decision with a null
+          // identity rather than borrowing the current revision.
+          evidenceRevision: null,
           updatedAt: decidedAt,
         })
         .where(
