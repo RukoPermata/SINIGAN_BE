@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { ValkeyService } from '../cache/valkey.service';
@@ -67,6 +69,17 @@ export function normalizeEvidenceRevision(
 }
 
 /**
+ * Whether the agreed E1 cutoff is enforced in this configuration. With the
+ * cutoff on, an inspection decision must carry the displayed revision and both
+ * photo writers refuse new untrusted references; with it off, the transitional
+ * behaviour (legacy decisions and unverified references) stays available so
+ * old clients keep working and rollback stays possible.
+ */
+export function evidenceCutoffEnabled(raw: string | undefined): boolean {
+  return ['1', 'true', 'on', 'yes'].includes((raw ?? '').trim().toLowerCase());
+}
+
+/**
  * Normalizes an `Idempotency-Key` header: trims and rejects an empty or
  * oversized value. Returns null when the header is absent, which keeps the
  * keyless compatibility path during rollout.
@@ -113,7 +126,20 @@ export class BookingsService {
     private readonly storageService: StorageService,
     private readonly notifications: NotificationsService,
     private readonly valkey: ValkeyService,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
+
+  /**
+   * The agreed E1 cutoff for this running configuration: mandatory displayed
+   * revisions on decisions and trusted photo references on both writers. Off
+   * by default so the transitional behaviour stays available until the cutoff
+   * is switched on for the deployment.
+   */
+  private get evidenceCutoff(): boolean {
+    return evidenceCutoffEnabled(
+      this.configService?.get<string>('EVIDENCE_CUTOFF_ENABLED'),
+    );
+  }
 
   /** Injectable clock so the WIB end boundary can be pinned in tests. */
   private clock: () => Date = () => new Date();
@@ -505,6 +531,25 @@ export class BookingsService {
             (url ?? '').trim().length > 0 && trusted.get(url as string) === true,
         );
 
+      // After the cutoff, a writer may not introduce a reference that is not
+      // proven immutable. The guard reads the transaction's own row, so a
+      // stored legacy URL that this write does not touch stays acceptable.
+      if (this.evidenceCutoff && evidenceChanged) {
+        const supplied = [
+          dto.beforePhotoUrl !== undefined ? dto.beforePhotoUrl : undefined,
+          dto.afterPhotoUrl !== undefined ? dto.afterPhotoUrl : undefined,
+        ].filter((url): url is string => url !== undefined);
+        const untrusted = supplied.filter(
+          (url) =>
+            (url ?? '').trim().length === 0 || trusted.get(url) !== true,
+        );
+        if (untrusted.length > 0) {
+          throw new BadRequestException(
+            'Photo references must be controlled immutable evidence references',
+          );
+        }
+      }
+
       const updated = await tx
         .update(bookings)
         .set({
@@ -591,6 +636,12 @@ export class BookingsService {
       throw new ForbiddenException('Only admins can record an inspection');
     }
     const displayedRevision = normalizeEvidenceRevision(dto.evidenceRevision);
+    // After the cutoff the field is mandatory; refuse before touching the row.
+    if (this.evidenceCutoff && displayedRevision === undefined) {
+      throw new BadRequestException(
+        'evidenceRevision is required for inspection decisions',
+      );
+    }
     const confirmed = await this.dbService.db.transaction(async (tx) => {
       // Serialize competing decisions and photo writers on the booking row.
       await lockRow(tx, 'bookings', id);

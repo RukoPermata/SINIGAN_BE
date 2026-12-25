@@ -29,6 +29,11 @@ services:
       S3_EVIDENCE_ACCESS_KEY_ID: ${S3_EVIDENCE_ACCESS_KEY_ID:-sinigan-evidence}
       S3_EVIDENCE_SECRET_ACCESS_KEY: ${S3_EVIDENCE_SECRET_ACCESS_KEY:-sinigan-evidence-secret}
       S3_EVIDENCE_PUBLIC_URL: ${S3_EVIDENCE_PUBLIC_URL:-https://sinigan-be.uwuu.dev/evidence}
+      # Agreed E1 cutoff for this V1 configuration: inspection
+      # decisions must carry the displayed evidence revision and both photo
+      # writers refuse new untrusted references. Set to false only to roll
+      # back to the transitional behaviour, with the guards kept in place.
+      EVIDENCE_CUTOFF_ENABLED: ${EVIDENCE_CUTOFF_ENABLED:-true}
       CV_SERVICE_URL: ${CV_SERVICE_URL:-}
     depends_on:
       postgres:
