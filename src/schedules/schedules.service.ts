@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { and, asc, eq } from 'drizzle-orm';
+import { lockOccupancyScope } from '../common/availability';
 import { isValidInterval } from '../common/utils/time.util';
 import { DatabaseService } from '../database/database.service';
 import { regularSchedules, rooms } from '../database/schema';
@@ -93,22 +94,28 @@ export class SchedulesService {
     const roomId = dto.roomId.trim();
     await this.assertRoomExists(roomId);
 
-    const [created] = await this.dbService.db
-      .insert(regularSchedules)
-      .values({
-        id: `sched-${Bun.randomUUIDv7()}`,
-        roomId,
-        courseCode: dto.courseCode.trim(),
-        courseName: dto.courseName.trim(),
-        lecturerName: dto.lecturerName.trim(),
-        classGroup: dto.classGroup.trim(),
-        dayOfWeek: dto.dayOfWeek,
-        startTime: dto.startTime,
-        endTime: dto.endTime,
-        semester: dto.semester.trim(),
-        isActive: dto.isActive ?? true,
-      })
-      .returning();
+    const created = await this.dbService.db.transaction(async (tx) => {
+      // A class change can occupy a slot an approval is about to grant, so it
+      // takes the same room lock the approval path uses.
+      await lockOccupancyScope(tx, roomId);
+      const [row] = await tx
+        .insert(regularSchedules)
+        .values({
+          id: `sched-${Bun.randomUUIDv7()}`,
+          roomId,
+          courseCode: dto.courseCode.trim(),
+          courseName: dto.courseName.trim(),
+          lecturerName: dto.lecturerName.trim(),
+          classGroup: dto.classGroup.trim(),
+          dayOfWeek: dto.dayOfWeek,
+          startTime: dto.startTime,
+          endTime: dto.endTime,
+          semester: dto.semester.trim(),
+          isActive: dto.isActive ?? true,
+        })
+        .returning();
+      return row;
+    });
 
     return this.toRow(created);
   }
@@ -127,10 +134,17 @@ export class SchedulesService {
       await this.assertRoomExists(roomId);
     }
 
-    const [updated] = await this.dbService.db
-      .update(regularSchedules)
-      .set({
-        ...(roomId !== undefined ? { roomId } : {}),
+    const updated = await this.dbService.db.transaction(async (tx) => {
+      // Lock both the old and the new room so a moved class serializes with
+      // approvals on either side.
+      await lockOccupancyScope(tx, existing.roomId);
+      if (roomId !== undefined && roomId !== existing.roomId) {
+        await lockOccupancyScope(tx, roomId);
+      }
+      const [row] = await tx
+        .update(regularSchedules)
+        .set({
+          ...(roomId !== undefined ? { roomId } : {}),
         ...(dto.courseCode !== undefined
           ? { courseCode: dto.courseCode.trim() }
           : {}),
@@ -149,21 +163,27 @@ export class SchedulesService {
         ...(dto.semester !== undefined
           ? { semester: dto.semester.trim() }
           : {}),
-        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(regularSchedules.id, id))
-      .returning();
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(regularSchedules.id, id))
+        .returning();
+      return row;
+    });
     return this.toRow(updated);
   }
 
   async toggleStatus(id: string) {
     const existing = await this.findRaw(id);
-    const [updated] = await this.dbService.db
-      .update(regularSchedules)
-      .set({ isActive: !existing.isActive, updatedAt: new Date() })
-      .where(eq(regularSchedules.id, id))
-      .returning();
+    const updated = await this.dbService.db.transaction(async (tx) => {
+      await lockOccupancyScope(tx, existing.roomId);
+      const [row] = await tx
+        .update(regularSchedules)
+        .set({ isActive: !existing.isActive, updatedAt: new Date() })
+        .where(eq(regularSchedules.id, id))
+        .returning();
+      return row;
+    });
     return this.toRow(updated);
   }
 

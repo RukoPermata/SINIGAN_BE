@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { and, desc, eq, isNull, or } from 'drizzle-orm';
+import { lockOccupancyScope } from '../common/availability';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import {
   closureDateToStored,
@@ -113,19 +114,25 @@ export class BlackoutsService {
       if (!room) throw new NotFoundException(`Room ${roomId} not found`);
     }
 
-    const [created] = await this.dbService.db
-      .insert(blackoutPeriods)
-      .values({
-        id: `bo-${Bun.randomUUIDv7()}`,
-        roomId,
-        title: dto.title.trim(),
-        reason: dto.reason.trim(),
-        startDate: closureDateToStored(start),
-        endDate: closureDateToStored(end),
-        isActive: dto.isActive ?? true,
-        createdBy: dto.createdBy?.trim() || user.name,
-      })
-      .returning();
+    const created = await this.dbService.db.transaction(async (tx) => {
+      // A closure can block a slot an approval is about to grant. A room
+      // closure locks that room; a campus-wide closure locks every room.
+      await lockOccupancyScope(tx, roomId);
+      const [row] = await tx
+        .insert(blackoutPeriods)
+        .values({
+          id: `bo-${Bun.randomUUIDv7()}`,
+          roomId,
+          title: dto.title.trim(),
+          reason: dto.reason.trim(),
+          startDate: closureDateToStored(start),
+          endDate: closureDateToStored(end),
+          isActive: dto.isActive ?? true,
+          createdBy: dto.createdBy?.trim() || user.name,
+        })
+        .returning();
+      return row;
+    });
 
     return this.toRow(created);
   }
@@ -162,33 +169,51 @@ export class BlackoutsService {
       if (!room) throw new NotFoundException(`Room ${roomId} not found`);
     }
 
-    const [updated] = await this.dbService.db
-      .update(blackoutPeriods)
-      .set({
-        ...(roomId !== undefined ? { roomId } : {}),
-        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-        ...(dto.reason !== undefined ? { reason: dto.reason.trim() } : {}),
-        ...(dto.startDate !== undefined
-          ? { startDate: closureDateToStored(start) }
-          : {}),
-        ...(dto.endDate !== undefined ? { endDate: closureDateToStored(end) } : {}),
-        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-        ...(dto.createdBy !== undefined ? { createdBy: dto.createdBy.trim() } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(blackoutPeriods.id, id))
-      .returning();
+    const updated = await this.dbService.db.transaction(async (tx) => {
+      // Both the old and the new scope are locked so a closure move cannot
+      // slip past an approval on either side.
+      await lockOccupancyScope(tx, existing.roomId);
+      const nextScope = roomId === undefined ? existing.roomId : roomId;
+      if (nextScope !== existing.roomId) {
+        await lockOccupancyScope(tx, nextScope);
+      }
+      const [row] = await tx
+        .update(blackoutPeriods)
+        .set({
+          ...(roomId !== undefined ? { roomId } : {}),
+          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.reason !== undefined ? { reason: dto.reason.trim() } : {}),
+          ...(dto.startDate !== undefined
+            ? { startDate: closureDateToStored(start) }
+            : {}),
+          ...(dto.endDate !== undefined
+            ? { endDate: closureDateToStored(end) }
+            : {}),
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+          ...(dto.createdBy !== undefined
+            ? { createdBy: dto.createdBy.trim() }
+            : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(blackoutPeriods.id, id))
+        .returning();
+      return row;
+    });
 
     return this.toRow(updated);
   }
 
   async toggleStatus(id: string) {
     const existing = await this.findRaw(id);
-    const [updated] = await this.dbService.db
-      .update(blackoutPeriods)
-      .set({ isActive: !existing.isActive, updatedAt: new Date() })
-      .where(eq(blackoutPeriods.id, id))
-      .returning();
+    const updated = await this.dbService.db.transaction(async (tx) => {
+      await lockOccupancyScope(tx, existing.roomId);
+      const [row] = await tx
+        .update(blackoutPeriods)
+        .set({ isActive: !existing.isActive, updatedAt: new Date() })
+        .where(eq(blackoutPeriods.id, id))
+        .returning();
+      return row;
+    });
     return this.toRow(updated);
   }
 

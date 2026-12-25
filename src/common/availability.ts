@@ -40,6 +40,55 @@ export interface RoomOccupancy {
   blockingClosure: (typeof blackoutPeriods.$inferSelect) | null;
 }
 
+/**
+ * Row-level lock that serializes one transaction against competing writes.
+ * Takes `SELECT id FROM <table> WHERE id = $1 FOR UPDATE` on the real
+ * database; in-memory test stand-ins either expose `execute` or nothing, and
+ * the caller's own transaction ordering stands in.
+ */
+export async function lockRow(
+  executor: unknown,
+  table: 'users' | 'rooms',
+  id: string,
+): Promise<void> {
+  const execute = (executor as { execute?: (q: unknown) => Promise<unknown> })
+    ?.execute;
+  if (typeof execute !== 'function') return;
+  const { sql } = await import('drizzle-orm');
+  const identifier = sql.raw(`"${table}"`);
+  await execute.call(
+    executor,
+    sql`SELECT id FROM ${identifier} WHERE id = ${id} FOR UPDATE`,
+  );
+}
+
+/**
+ * Serializes a write that changes room occupancy (room status, class or
+ * closure) against the booking policy.
+ *
+ * A room-scoped change locks that room; a campus-wide closure locks the
+ * whole `rooms` table in id order so it cannot interleave with any per-room
+ * approval. The lock is taken on the same `rooms` rows the approval path
+ * locks, so a block committed before a decision is always observed.
+ */
+export async function lockOccupancyScope(
+  executor: unknown,
+  roomId: string | null,
+): Promise<void> {
+  const execute = (executor as { execute?: (q: unknown) => Promise<unknown> })
+    ?.execute;
+  if (typeof execute !== 'function') return;
+  if (roomId !== null) {
+    await lockRow(executor, 'rooms', roomId);
+    return;
+  }
+  const { sql } = await import('drizzle-orm');
+  await execute.call(
+    executor,
+    sql`SELECT id FROM "rooms" ORDER BY id FOR UPDATE`,
+  );
+}
+
 /** Strict `YYYY-MM-DD` calendar date, or a 400. */
 export function assertCivilDate(value: string): string {
   if (!isValidCivilDate(value)) {

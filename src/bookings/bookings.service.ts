@@ -9,7 +9,12 @@ import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { ValkeyService } from '../cache/valkey.service';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
-import { assertCivilDate, assertSlotFree } from '../common/availability';
+import {
+  assertCivilDate,
+  assertSlotFree,
+  lockOccupancyScope,
+  lockRow,
+} from '../common/availability';
 import { wibCivilDate, wibMonthBounds } from '../common/utils/time.util';
 import { CvService } from '../cv/cv.service';
 import { DatabaseService } from '../database/database.service';
@@ -63,36 +68,6 @@ export function submissionFingerprint(input: {
       ].join('\u001f'),
     )
     .digest('hex');
-}
-
-/**
- * Serializes one student's submissions inside a transaction so the monthly
- * quota check cannot be raced by a second connection.
- */
-async function serializeStudent(tx: unknown, userId: string): Promise<void> {
-  await lockRow(tx, 'users', userId);
-}
-
-/** Serializes competing decisions on one room inside a transaction. */
-async function serializeRoom(tx: unknown, roomId: string): Promise<void> {
-  await lockRow(tx, 'rooms', roomId);
-}
-
-/**
- * Row-level lock used to serialize a transaction. Uses `SELECT ... FOR UPDATE`
- * on the real database; test stand-ins expose `execute` or nothing at all.
- */
-async function lockRow(
-  tx: unknown,
-  table: string,
-  id: string,
-): Promise<void> {
-  const execute = (tx as { execute?: (query: unknown) => Promise<unknown> })
-    ?.execute;
-  if (typeof execute !== 'function') return;
-  const { sql } = await import('drizzle-orm');
-  const identifier = sql.raw(`"${table}"`);
-  await execute.call(tx, sql`SELECT id FROM ${identifier} WHERE id = ${id} FOR UPDATE`);
 }
 
 @Injectable()
@@ -223,7 +198,7 @@ export class BookingsService {
     // back as one unit, serialized per student so two concurrent submissions
     // can never both spend the last quota unit.
     const created = await this.dbService.db.transaction(async (tx) => {
-      await serializeStudent(tx, user.id);
+      await lockRow(tx, 'users', user.id);
 
       if (key) {
         // Resolve a committed retry before any clock, room, occupancy or
@@ -323,7 +298,7 @@ export class BookingsService {
     await this.dbService.db.transaction(async (tx) => {
       // Serialize competing decisions on the same room before rechecking
       // availability, so two overlapping approvals cannot both win.
-      await serializeRoom(tx, existing.roomId);
+      await lockOccupancyScope(tx, existing.roomId);
       await assertSlotFree(
         tx,
         existing.roomId,
@@ -371,7 +346,7 @@ export class BookingsService {
     }
 
     await this.dbService.db.transaction(async (tx) => {
-      await serializeRoom(tx, existing.roomId);
+      await lockOccupancyScope(tx, existing.roomId);
       const updated = await tx
         .update(bookings)
         .set({

@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, eq, gte, ilike, or } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
-import { readRoomOccupancy } from '../common/availability';
+import { lockOccupancyScope, readRoomOccupancy } from '../common/availability';
 import { wibCivilDate } from '../common/utils/time.util';
 import { DatabaseService } from '../database/database.service';
 import { rooms } from '../database/schema';
@@ -115,31 +115,49 @@ export class RoomsService {
     return created;
   }
 
+  /**
+   * Applies an edit inside a transaction that locks the room, so an activity
+   * change cannot interleave with an approval reading the same row. Existing
+   * approvals are never touched.
+   */
   async update(id: string, dto: UpdateRoomDto) {
     await this.findOne(id);
-    const [updated] = await this.dbService.db
-      .update(rooms)
-      .set({
-        ...dto,
-        updatedAt: new Date(),
-      })
-      .where(eq(rooms.id, id))
-      .returning();
+    const updated = await this.dbService.db.transaction(async (tx) => {
+      await lockOccupancyScope(tx, id);
+      const [row] = await tx
+        .update(rooms)
+        .set({
+          ...dto,
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, id))
+        .returning();
+      return row;
+    });
 
     await this.valkey.delByPrefix(ROOMS_CACHE_PREFIX);
     return updated;
   }
 
   async toggleStatus(id: string) {
-    const room = (await this.findOne(id)) as { isActive: boolean };
-    const [updated] = await this.dbService.db
-      .update(rooms)
-      .set({
-        isActive: !room.isActive,
-        updatedAt: new Date(),
-      })
-      .where(eq(rooms.id, id))
-      .returning();
+    await this.findOne(id);
+    const updated = await this.dbService.db.transaction(async (tx) => {
+      await lockOccupancyScope(tx, id);
+      const [current] = await tx
+        .select()
+        .from(rooms)
+        .where(eq(rooms.id, id))
+        .limit(1);
+      const [row] = await tx
+        .update(rooms)
+        .set({
+          isActive: !current.isActive,
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, id))
+        .returning();
+      return row;
+    });
 
     await this.valkey.delByPrefix(ROOMS_CACHE_PREFIX);
     return updated;
