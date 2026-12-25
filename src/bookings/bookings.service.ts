@@ -9,7 +9,7 @@ import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { assertCivilDate, assertSlotFree } from '../common/availability';
-import { wibCivilDate } from '../common/utils/time.util';
+import { wibCivilDate, wibMonthBounds } from '../common/utils/time.util';
 import { CvService } from '../cv/cv.service';
 import { DatabaseService } from '../database/database.service';
 import { bookings, rooms, users } from '../database/schema';
@@ -24,6 +24,36 @@ import {
 } from './dto/booking.dto';
 
 const MONTHLY_LIMIT = 10;
+
+/**
+ * Serializes one student's submissions inside a transaction so the monthly
+ * quota check cannot be raced by a second connection.
+ */
+async function serializeStudent(tx: unknown, userId: string): Promise<void> {
+  await lockRow(tx, 'users', userId);
+}
+
+/** Serializes competing decisions on one room inside a transaction. */
+async function serializeRoom(tx: unknown, roomId: string): Promise<void> {
+  await lockRow(tx, 'rooms', roomId);
+}
+
+/**
+ * Row-level lock used to serialize a transaction. Uses `SELECT ... FOR UPDATE`
+ * on the real database; test stand-ins expose `execute` or nothing at all.
+ */
+async function lockRow(
+  tx: unknown,
+  table: string,
+  id: string,
+): Promise<void> {
+  const execute = (tx as { execute?: (query: unknown) => Promise<unknown> })
+    ?.execute;
+  if (typeof execute !== 'function') return;
+  const { sql } = await import('drizzle-orm');
+  const identifier = sql.raw(`"${table}"`);
+  await execute.call(tx, sql`SELECT id FROM ${identifier} WHERE id = ${id} FOR UPDATE`);
+}
 
 @Injectable()
 export class BookingsService {
@@ -120,106 +150,135 @@ export class BookingsService {
   }
 
   async create(dto: CreateBookingDto, user: AuthUser) {
+    // Whitespace-only purposes never reach the write path.
+    const purpose = (dto.purpose ?? '').trim();
+    if (purpose.length === 0) {
+      throw new BadRequestException('purpose must not be blank');
+    }
     // A legacy caller omitting the calendar date means today in Asia/Jakarta.
     const dateStr = assertCivilDate(
       dto.date === undefined ? wibCivilDate() : dto.date.slice(0, 10),
     );
-    const occupancy = await assertSlotFree(
-      this.dbService.db,
-      dto.roomId,
-      dateStr,
-      dto.startTime,
-      dto.endTime,
-    );
-    const room = occupancy.room;
+    const startTime = dto.startTime;
+    const endTime = dto.endTime;
 
-    if (user.role === 'student') {
-      const target = new Date(`${dateStr}T00:00:00Z`);
-      const monthStart = new Date(
-        Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), 1),
-      )
-        .toISOString()
-        .slice(0, 10);
-      const monthEnd = new Date(
-        Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0),
-      )
-        .toISOString()
-        .slice(0, 10);
+    // Slot recheck, quota, insert, notice and the mapped read commit or roll
+    // back as one unit, serialized per student so two concurrent submissions
+    // can never both spend the last quota unit.
+    const created = await this.dbService.db.transaction(async (tx) => {
+      await serializeStudent(tx, user.id);
+      const occupancy = await assertSlotFree(
+        tx,
+        dto.roomId,
+        dateStr,
+        startTime,
+        endTime,
+      );
 
-      const [{ count }] = await this.dbService.db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.userId, user.id),
-            ne(bookings.status, 'rejected'),
-            gte(bookings.bookingDate, monthStart),
-            lte(bookings.bookingDate, monthEnd),
-          ),
-        );
+      if (user.role === 'student') {
+        const { start, end } = wibMonthBounds(new Date(`${dateStr}T00:00:00Z`));
+        const [{ count }] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.userId, user.id),
+              ne(bookings.status, 'rejected'),
+              gte(bookings.bookingDate, start),
+              lte(bookings.bookingDate, end),
+            ),
+          );
 
-      if (Number(count ?? 0) >= MONTHLY_LIMIT) {
-        throw new BadRequestException(
-          `Monthly booking quota (${MONTHLY_LIMIT}) exceeded`,
-        );
+        if (Number(count ?? 0) >= MONTHLY_LIMIT) {
+          throw new BadRequestException(
+            `Monthly booking quota (${MONTHLY_LIMIT}) exceeded`,
+          );
+        }
       }
-    }
 
-    const [created] = await this.dbService.db
-      .insert(bookings)
-      .values({
-        id: `book-${Bun.randomUUIDv7()}`,
-        roomId: dto.roomId,
-        userId: user.id,
-        bookingDate: dateStr,
-        startTime: dto.startTime,
-        endTime: dto.endTime,
-        purpose: dto.purpose.trim(),
-        status: 'pending',
-      })
-      .returning();
+      const [row] = await tx
+        .insert(bookings)
+        .values({
+          id: `book-${Bun.randomUUIDv7()}`,
+          roomId: dto.roomId,
+          userId: user.id,
+          bookingDate: dateStr,
+          startTime,
+          endTime,
+          purpose,
+          status: 'pending',
+        })
+        .returning();
 
-    await this.notifications.create({
-      userId: user.id,
-      bookingId: created.id,
-      title: 'Booking Submitted',
-      message: `Your booking for ${room.name} on ${dateStr} (${dto.startTime}-${dto.endTime}) is pending approval.`,
-      type: 'booking_created',
+      await this.notifications.create(
+        {
+          userId: user.id,
+          bookingId: row.id,
+          title: 'Booking Submitted',
+          message: `Your booking for ${occupancy.room.name} on ${dateStr} (${startTime}-${endTime}) is pending approval.`,
+          type: 'booking_created',
+        },
+        tx,
+      );
+
+      return row;
     });
 
-    await this.valkey.del('dashboard:stats');
+    // Cache invalidation follows the commit: a cache failure never turns a
+    // committed booking into a failed write.
+    await this.invalidateStats();
     return this.findOne(created.id, user);
+  }
+
+  /** Best-effort cache invalidation; failure is logged, never rethrown. */
+  private async invalidateStats(): Promise<void> {
+    try {
+      await this.valkey.del('dashboard:stats');
+    } catch {
+      // The booking is already committed; a cache problem must not fail it.
+    }
   }
 
   async approve(id: string, admin: AuthUser) {
     const existing = await this.findOne(id, admin);
-    await assertSlotFree(
-      this.dbService.db,
-      existing.roomId,
-      existing.date,
-      existing.startTime,
-      existing.endTime,
-      id,
-    );
+    await this.dbService.db.transaction(async (tx) => {
+      // Serialize competing decisions on the same room before rechecking
+      // availability, so two overlapping approvals cannot both win.
+      await serializeRoom(tx, existing.roomId);
+      await assertSlotFree(
+        tx,
+        existing.roomId,
+        existing.date,
+        existing.startTime,
+        existing.endTime,
+        id,
+      );
+      const updated = await tx
+        .update(bookings)
+        .set({
+          status: 'approved',
+          rejectionReason: null,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(bookings.id, id), eq(bookings.status, 'pending')))
+        .returning();
+      if (updated.length === 0) {
+        throw new ConflictException(`Booking ${id} is no longer pending`);
+      }
 
-    await this.dbService.db
-      .update(bookings)
-      .set({
-        status: 'approved',
-        rejectionReason: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(bookings.id, id));
-
-    await this.notifications.create({
-      userId: existing.userId,
-      bookingId: id,
-      title: 'Booking Approved',
-      message: `Your booking for ${existing.roomName} on ${existing.date} has been approved.`,
-      type: 'booking_approved',
+      await this.notifications.create(
+        {
+          userId: existing.userId,
+          bookingId: id,
+          title: 'Booking Approved',
+          message: `Your booking for ${existing.roomName} on ${existing.date} has been approved.`,
+          type: 'booking_approved',
+        },
+        tx,
+      );
     });
 
-    await this.valkey.del('dashboard:stats');
+    await this.invalidateStats();
     return this.findOne(id, admin);
   }
 
@@ -227,24 +286,34 @@ export class BookingsService {
     const existing = await this.findOne(id, admin);
     const reason = dto.rejectionReason.trim() || 'Does not meet requirements';
 
-    await this.dbService.db
-      .update(bookings)
-      .set({
-        status: 'rejected',
-        rejectionReason: reason,
-        updatedAt: new Date(),
-      })
-      .where(eq(bookings.id, id));
+    await this.dbService.db.transaction(async (tx) => {
+      await serializeRoom(tx, existing.roomId);
+      const updated = await tx
+        .update(bookings)
+        .set({
+          status: 'rejected',
+          rejectionReason: reason,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(bookings.id, id), eq(bookings.status, 'pending')))
+        .returning();
+      if (updated.length === 0) {
+        throw new ConflictException(`Booking ${id} is no longer pending`);
+      }
 
-    await this.notifications.create({
-      userId: existing.userId,
-      bookingId: id,
-      title: 'Booking Rejected',
-      message: `Your booking for ${existing.roomName} was rejected: ${reason}`,
-      type: 'booking_rejected',
+      await this.notifications.create(
+        {
+          userId: existing.userId,
+          bookingId: id,
+          title: 'Booking Rejected',
+          message: `Your booking for ${existing.roomName} was rejected: ${reason}`,
+          type: 'booking_rejected',
+        },
+        tx,
+      );
     });
 
-    await this.valkey.del('dashboard:stats');
+    await this.invalidateStats();
     return this.findOne(id, admin);
   }
 

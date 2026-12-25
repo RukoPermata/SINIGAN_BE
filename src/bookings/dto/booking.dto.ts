@@ -38,6 +38,7 @@ export class CreateBookingDto {
   @ApiProperty({ example: 'Additional Tutorial for OOP' })
   @IsString()
   @IsNotEmpty()
+  @Matches(/\S/, { message: 'purpose must not be blank' })
   purpose!: string;
 }
 
