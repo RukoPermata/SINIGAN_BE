@@ -139,6 +139,14 @@ export const bookings = pgTable(
      * exactly; a different input with the same key is a 409.
      */
     submissionFingerprint: text('submission_fingerprint'),
+    /**
+     * Opaque identity of the ordered before/after pair the admin displayed
+     * (E1). Issued for each complete trusted pair while inspection is pending
+     * and frozen once a decision is recorded. Nullable with no automatic
+     * backfill: legacy rows and legacy decisions keep a null identity, and no
+     * revision is ever inferred from two stored URLs.
+     */
+    evidenceRevision: text('evidence_revision'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
