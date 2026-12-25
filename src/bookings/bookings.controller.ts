@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -48,9 +49,16 @@ export class BookingsController {
   }
 
   @Post()
-  @ApiOperation({ summary: 'Create a new room booking request' })
-  create(@Body() dto: CreateBookingDto, @CurrentUser() user: AuthUser) {
-    return this.bookingsService.create(dto, user);
+  @ApiOperation({
+    summary:
+      'Create a new room booking request (Idempotency-Key makes a retry safe)',
+  })
+  create(
+    @Body() dto: CreateBookingDto,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.bookingsService.create(dto, user, idempotencyKey);
   }
 
   @Roles('admin')

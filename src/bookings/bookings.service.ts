@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
 import { ValkeyService } from '../cache/valkey.service';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
 import { assertCivilDate, assertSlotFree } from '../common/availability';
@@ -24,6 +25,45 @@ import {
 } from './dto/booking.dto';
 
 const MONTHLY_LIMIT = 10;
+
+/**
+ * Normalizes an `Idempotency-Key` header: trims and rejects an empty or
+ * oversized value. Returns null when the header is absent, which keeps the
+ * keyless compatibility path during rollout.
+ */
+export function normalizeIdempotencyKey(raw?: string): string | null {
+  if (raw === undefined || raw === null) return null;
+  const key = String(raw).trim();
+  if (key.length === 0) return null;
+  if (key.length > 200) {
+    throw new BadRequestException('Idempotency-Key is too long');
+  }
+  return key;
+}
+
+/**
+ * Stable digest of the normalized submitted draft. Two retries with the same
+ * key must present the same room, civil date, times and trimmed purpose.
+ */
+export function submissionFingerprint(input: {
+  roomId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  purpose: string;
+}): string {
+  return createHash('sha256')
+    .update(
+      [
+        input.roomId,
+        input.date,
+        input.startTime,
+        input.endTime,
+        input.purpose,
+      ].join('\u001f'),
+    )
+    .digest('hex');
+}
 
 /**
  * Serializes one student's submissions inside a transaction so the monthly
@@ -149,7 +189,16 @@ export class BookingsService {
     return this.mapBookingRow(row);
   }
 
-  async create(dto: CreateBookingDto, user: AuthUser) {
+  /**
+   * Creates a booking request, or returns the original one when a retry
+   * repeats a committed `Idempotency-Key`.
+   *
+   * The key is authenticated (per user), so two users never share a result.
+   * A committed match is resolved *before* the clock, room, occupancy or
+   * quota checks, so a retry at 09:01 for a booking committed at 08:59 still
+   * returns the original ID. Different input with the same key is a 409.
+   */
+  async create(dto: CreateBookingDto, user: AuthUser, idempotencyKey?: string) {
     // Whitespace-only purposes never reach the write path.
     const purpose = (dto.purpose ?? '').trim();
     if (purpose.length === 0) {
@@ -161,12 +210,40 @@ export class BookingsService {
     );
     const startTime = dto.startTime;
     const endTime = dto.endTime;
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const fingerprint = submissionFingerprint({
+      roomId: dto.roomId,
+      date: dateStr,
+      startTime,
+      endTime,
+      purpose,
+    });
 
     // Slot recheck, quota, insert, notice and the mapped read commit or roll
     // back as one unit, serialized per student so two concurrent submissions
     // can never both spend the last quota unit.
     const created = await this.dbService.db.transaction(async (tx) => {
       await serializeStudent(tx, user.id);
+
+      if (key) {
+        // Resolve a committed retry before any clock, room, occupancy or
+        // quota check: the original outcome is returned as-is.
+        const [existing] = await tx
+          .select()
+          .from(bookings)
+          .where(
+            and(eq(bookings.userId, user.id), eq(bookings.idempotencyKey, key)),
+          )
+          .limit(1);
+        if (existing) {
+          if (existing.submissionFingerprint !== fingerprint) {
+            throw new ConflictException(
+              'Idempotency-Key was already used with different input',
+            );
+          }
+          return existing;
+        }
+      }
       const occupancy = await assertSlotFree(
         tx,
         dto.roomId,
@@ -207,6 +284,8 @@ export class BookingsService {
           endTime,
           purpose,
           status: 'pending',
+          idempotencyKey: key,
+          submissionFingerprint: key ? fingerprint : null,
         })
         .returning();
 
