@@ -9,6 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import { and, eq, gte, lte, ne, or, sql } from 'drizzle-orm';
 import { ValkeyService } from '../cache/valkey.service';
 import type { AuthUser } from '../common/decorators/current-user.decorator';
+import { wibMonthBounds } from '../common/utils/time.util';
 import { DatabaseService } from '../database/database.service';
 import { bookings, users, UserRow } from '../database/schema';
 import {
@@ -29,6 +30,14 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly valkey: ValkeyService,
   ) {}
+
+  /** Injectable clock so the quota month can be pinned in tests. */
+  private clock: () => Date = () => new Date();
+
+  /** Test hook: fix the quota clock at [instant]. */
+  setClockForTest(clock: () => Date): void {
+    this.clock = clock;
+  }
 
   private sanitizeUser(user: UserRow) {
     const { passwordHash: _removed, ...rest } = user;
@@ -255,15 +264,9 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
-    const now = new Date();
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
-      .toISOString()
-      .slice(0, 10);
-    const monthEnd = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0),
-    )
-      .toISOString()
-      .slice(0, 10);
+    // The displayed quota is the current *WIB* month, matching the write
+    // check: pending and approved count, rejection releases the unit.
+    const { start: monthStart, end: monthEnd } = wibMonthBounds(this.clock());
 
     const [{ count }] = await this.dbService.db
       .select({ count: sql<number>`count(*)::int` })
