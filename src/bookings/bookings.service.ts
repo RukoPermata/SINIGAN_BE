@@ -15,9 +15,13 @@ import {
   lockOccupancyScope,
   lockRow,
 } from '../common/availability';
-import { wibCivilDate, wibMonthBounds } from '../common/utils/time.util';
+import {
+  isPastStart,
+  wibCivilDate,
+  wibMonthBounds,
+} from '../common/utils/time.util';
 import { CvService } from '../cv/cv.service';
-import { DatabaseService } from '../database/database.service';
+import { DatabaseService, type DrizzleDB } from '../database/database.service';
 import { bookings, rooms, users } from '../database/schema';
 import { NotificationsService } from '../notifications/notifications.service';
 import { StorageService } from '../storage/storage.service';
@@ -30,6 +34,9 @@ import {
 } from './dto/booking.dto';
 
 const MONTHLY_LIMIT = 10;
+
+/** Executor for the mapped booking read: the pool or a transaction handle. */
+type BookingReader = Pick<DrizzleDB, 'select'>;
 
 /**
  * Normalizes an `Idempotency-Key` header: trims and rejects an empty or
@@ -80,6 +87,14 @@ export class BookingsService {
     private readonly valkey: ValkeyService,
   ) {}
 
+  /** Injectable clock so the WIB end boundary can be pinned in tests. */
+  private clock: () => Date = () => new Date();
+
+  /** Test hook: fix the inspection clock at [clock]. */
+  setClockForTest(clock: () => Date): void {
+    this.clock = clock;
+  }
+
   private mapBookingRow(row: {
     booking: typeof bookings.$inferSelect;
     roomName: string | null;
@@ -109,8 +124,36 @@ export class BookingsService {
       inspectionNotes: row.booking.inspectionNotes,
       inspectedBy: row.booking.inspectedBy,
       inspectedAt: row.booking.inspectedAt,
+      evidenceRevision: row.booking.evidenceRevision,
       createdAt: row.booking.createdAt,
     };
+  }
+
+  /**
+   * The mapped booking read by ID. `executor` is the pool for a plain read and
+   * the transaction handle for a mutation, so a decision's mapped response is
+   * read inside the same transaction that wrote it.
+   */
+  private async readBooking(
+    id: string,
+    executor: BookingReader = this.dbService.db,
+  ) {
+    const [row] = await executor
+      .select({
+        booking: bookings,
+        roomName: rooms.name,
+        building: rooms.building,
+        userName: users.name,
+        userNim: users.identityNumber,
+      })
+      .from(bookings)
+      .leftJoin(rooms, eq(bookings.roomId, rooms.id))
+      .leftJoin(users, eq(bookings.userId, users.id))
+      .where(eq(bookings.id, id))
+      .limit(1);
+
+    if (!row) throw new NotFoundException(`Booking ${id} not found`);
+    return this.mapBookingRow(row);
   }
 
   async findAll(user: AuthUser, query: QueryBookingsDto) {
@@ -143,25 +186,11 @@ export class BookingsService {
   }
 
   async findOne(id: string, user: AuthUser) {
-    const [row] = await this.dbService.db
-      .select({
-        booking: bookings,
-        roomName: rooms.name,
-        building: rooms.building,
-        userName: users.name,
-        userNim: users.identityNumber,
-      })
-      .from(bookings)
-      .leftJoin(rooms, eq(bookings.roomId, rooms.id))
-      .leftJoin(users, eq(bookings.userId, users.id))
-      .where(eq(bookings.id, id))
-      .limit(1);
-
-    if (!row) throw new NotFoundException(`Booking ${id} not found`);
-    if (user.role !== 'admin' && row.booking.userId !== user.id) {
+    const mapped = await this.readBooking(id);
+    if (user.role !== 'admin' && mapped.userId !== user.id) {
       throw new ForbiddenException('Access denied');
     }
-    return this.mapBookingRow(row);
+    return mapped;
   }
 
   /**
@@ -433,37 +462,111 @@ export class BookingsService {
     );
   }
 
+  /**
+   * Records a manual inspection decision.
+   *
+   * Only `approved` bookings whose WIB end has been reached, with both photos
+   * present, and whose inspection is still pending, qualify. The eligibility
+   * recheck, the guarded transition, the notification and the mapped response
+   * read share one transaction on one handle, so a failed notice or read rolls
+   * the decision back and two competing decisions leave one winner. No CV or
+   * storage call happens inside it.
+   */
   async inspect(id: string, dto: InspectBookingDto, admin: AuthUser) {
-    const existing = await this.findOne(id, admin);
+    // Only admins finalize an inspection; the role guard also enforces this at
+    // the HTTP boundary, and the service refuses a non-admin on its own.
+    if (admin.role !== 'admin') {
+      throw new ForbiddenException('Only admins can record an inspection');
+    }
+    const confirmed = await this.dbService.db.transaction(async (tx) => {
+      // Serialize competing decisions and photo writers on the booking row.
+      await lockRow(tx, 'bookings', id);
 
-    await this.dbService.db
-      .update(bookings)
-      .set({
-        inspectionStatus: dto.inspectionStatus,
-        inspectionNotes: dto.inspectionNotes?.trim() ?? null,
-        inspectedBy: admin.id,
-        inspectedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(bookings.id, id));
+      const [row] = await tx
+        .select()
+        .from(bookings)
+        .where(eq(bookings.id, id))
+        .limit(1);
+      if (!row) throw new NotFoundException(`Booking ${id} not found`);
 
-    await this.notifications.create({
-      userId: existing.userId,
-      bookingId: id,
-      title:
-        dto.inspectionStatus === 'verified'
-          ? 'Room Condition Verified'
-          : 'Room Flagged for Rearrangement',
-      message:
-        dto.inspectionNotes?.trim() ||
-        `Room condition for ${existing.roomName} marked as ${dto.inspectionStatus}.`,
-      type:
-        dto.inspectionStatus === 'verified'
-          ? 'inspection_verified'
-          : 'inspection_flagged',
+      // Approved only: a pending or rejected request has no room to inspect.
+      if (row.status !== 'approved') {
+        throw new ConflictException(
+          `Booking ${id} is ${row.status}; only approved bookings can be inspected`,
+        );
+      }
+      // The booking's WIB end must have been reached before any decision.
+      if (!isPastStart(row.bookingDate, row.endTime, this.clock())) {
+        throw new ConflictException(
+          `Booking ${id} has not ended yet (${row.endTime} Asia/Jakarta)`,
+        );
+      }
+      // Both photos must be present and nonblank.
+      if (
+        (row.beforePhotoUrl ?? '').trim().length === 0 ||
+        (row.afterPhotoUrl ?? '').trim().length === 0
+      ) {
+        throw new ConflictException(
+          `Booking ${id} is missing inspection evidence`,
+        );
+      }
+      // The decision is still open.
+      if (row.inspectionStatus !== 'pending') {
+        throw new ConflictException(
+          `Booking ${id} inspection is already ${row.inspectionStatus}`,
+        );
+      }
+
+      const notes = dto.inspectionNotes?.trim() || null;
+      const decidedAt = new Date();
+      const updated = await tx
+        .update(bookings)
+        .set({
+          inspectionStatus: dto.inspectionStatus,
+          inspectionNotes: notes,
+          inspectedBy: admin.id,
+          inspectedAt: decidedAt,
+          updatedAt: decidedAt,
+        })
+        .where(
+          and(
+            eq(bookings.id, id),
+            eq(bookings.status, 'approved'),
+            eq(bookings.inspectionStatus, 'pending'),
+          ),
+        )
+        .returning();
+      if (updated.length === 0) {
+        throw new ConflictException(`Booking ${id} inspection is no longer open`);
+      }
+
+      await this.notifications.create(
+        {
+          userId: row.userId,
+          bookingId: id,
+          title:
+            dto.inspectionStatus === 'verified'
+              ? 'Room Condition Verified'
+              : 'Room Flagged for Rearrangement',
+          message:
+            notes ??
+            `Room condition for booking ${id} marked as ${dto.inspectionStatus}.`,
+          type:
+            dto.inspectionStatus === 'verified'
+              ? 'inspection_verified'
+              : 'inspection_flagged',
+        },
+        tx,
+      );
+
+      // The mapped response is read on the same handle, inside the
+      // transaction: a failed read rolls the decision back.
+      return this.readBooking(id, tx);
     });
 
-    await this.valkey.del('dashboard:stats');
-    return this.findOne(id, admin);
+    // Cache invalidation follows the commit: a cache failure never turns a
+    // recorded decision into a failed write.
+    await this.invalidateStats();
+    return confirmed;
   }
 }

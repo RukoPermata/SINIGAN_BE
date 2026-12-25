@@ -48,7 +48,7 @@ export interface RoomOccupancy {
  */
 export async function lockRow(
   executor: unknown,
-  table: 'users' | 'rooms',
+  table: 'users' | 'rooms' | 'bookings',
   id: string,
 ): Promise<void> {
   const execute = (executor as { execute?: (q: unknown) => Promise<unknown> })
