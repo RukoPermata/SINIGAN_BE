@@ -1,10 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 
 /** Strict `HH:mm` from 00:00 through 23:59; rejects 24:00, 99:99 and 12:60. */
@@ -87,10 +89,14 @@ export class InspectBookingDto {
   @ApiPropertyOptional({
     example: 'e96d2f22-7441-4a7d-b24a-0d6ab009d472',
     description:
-      'The opaque evidence revision the admin actually displayed. Required once the E1 cutoff is enabled.',
+      'The opaque evidence revision the admin actually displayed. Malformed values are refused without coercion; omitting it is a legacy decision during the transition and a 400 once the E1 cutoff is enabled.',
   })
-  @IsOptional()
-  @IsString()
+  // Bypass implicit conversion so the JSON type is validated as sent: a number,
+  // boolean or null is refused instead of being coerced into a string.
+  @Transform(({ obj, key }) => (obj as Record<string, unknown>)[key])
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsString({ message: 'evidenceRevision must be a string' })
+  @Matches(/\S/, { message: 'evidenceRevision must not be blank' })
   evidenceRevision?: string;
 }
 

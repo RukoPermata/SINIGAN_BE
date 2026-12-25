@@ -132,6 +132,8 @@ export class BookingsController {
     @Body() dto: InspectBookingDto,
     @CurrentUser() admin: AuthUser,
   ) {
+    // The displayed revision travels in the body and is validated there; the
+    // service refuses malformed, stale or foreign revisions without coercion.
     return this.bookingsService.inspect(id, dto, admin);
   }
 }

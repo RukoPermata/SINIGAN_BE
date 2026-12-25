@@ -48,6 +48,25 @@ export function newEvidenceRevision(): string {
 }
 
 /**
+ * Normalizes the displayed `evidenceRevision` supplied with an inspection
+ * decision. `undefined` means the field was omitted, which is a legacy write
+ * during the transition; any other malformed value (null, a number, a blank
+ * string) is refused without coercion rather than silently downgraded.
+ */
+export function normalizeEvidenceRevision(
+  raw: unknown,
+): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new BadRequestException('evidenceRevision must be a string');
+  }
+  if (raw.trim().length === 0) {
+    throw new BadRequestException('evidenceRevision must not be blank');
+  }
+  return raw;
+}
+
+/**
  * Normalizes an `Idempotency-Key` header: trims and rejects an empty or
  * oversized value. Returns null when the header is absent, which keeps the
  * keyless compatibility path during rollout.
@@ -560,6 +579,10 @@ export class BookingsService {
    * read share one transaction on one handle, so a failed notice or read rolls
    * the decision back and two competing decisions leave one winner. No CV or
    * storage call happens inside it.
+   *
+   * When the admin supplies the displayed `evidenceRevision`, the decision is
+   * bound to that exact non-null revision: a stale or foreign revision is a
+   * 409, and a supplied revision is never downgraded to a legacy write.
    */
   async inspect(id: string, dto: InspectBookingDto, admin: AuthUser) {
     // Only admins finalize an inspection; the role guard also enforces this at
@@ -567,6 +590,7 @@ export class BookingsService {
     if (admin.role !== 'admin') {
       throw new ForbiddenException('Only admins can record an inspection');
     }
+    const displayedRevision = normalizeEvidenceRevision(dto.evidenceRevision);
     const confirmed = await this.dbService.db.transaction(async (tx) => {
       // Serialize competing decisions and photo writers on the booking row.
       await lockRow(tx, 'bookings', id);
@@ -605,6 +629,17 @@ export class BookingsService {
           `Booking ${id} inspection is already ${row.inspectionStatus}`,
         );
       }
+      // A supplied revision must match this booking's current evidence exactly.
+      // A missing, stale or foreign revision leaves the decision unrecorded.
+      if (
+        displayedRevision !== undefined &&
+        (row.evidenceRevision === null ||
+          row.evidenceRevision !== displayedRevision)
+      ) {
+        throw new ConflictException(
+          `Booking ${id} evidence changed since it was displayed`,
+        );
+      }
 
       const notes = dto.inspectionNotes?.trim() || null;
       const decidedAt = new Date();
@@ -615,10 +650,11 @@ export class BookingsService {
           inspectionNotes: notes,
           inspectedBy: admin.id,
           inspectedAt: decidedAt,
-          // An unversioned decision carries no proof that the displayed pair
-          // was reviewed, so it is recorded as a legacy decision with a null
-          // identity rather than borrowing the current revision.
-          evidenceRevision: null,
+          // A versioned decision freezes the reviewed pair and its revision; an
+          // unversioned decision carries no proof that the displayed pair was
+          // reviewed, so it is recorded as legacy with a null identity rather
+          // than borrowing the current revision.
+          evidenceRevision: displayedRevision ?? null,
           updatedAt: decidedAt,
         })
         .where(
@@ -626,6 +662,9 @@ export class BookingsService {
             eq(bookings.id, id),
             eq(bookings.status, 'approved'),
             eq(bookings.inspectionStatus, 'pending'),
+            ...(displayedRevision !== undefined
+              ? [eq(bookings.evidenceRevision, displayedRevision)]
+              : []),
           ),
         )
         .returning();
