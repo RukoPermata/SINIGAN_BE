@@ -8,6 +8,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const userRoleEnum = pgEnum('user_role', ['student', 'admin']);
@@ -97,35 +98,57 @@ export const blackoutPeriods = pgTable('blackout_periods', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const bookings = pgTable('bookings', {
-  id: text('id').primaryKey(),
-  roomId: text('room_id')
-    .notNull()
-    .references(() => rooms.id, { onDelete: 'restrict' }),
-  userId: text('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  bookingDate: date('booking_date', { mode: 'string' }).notNull(), // YYYY-MM-DD
-  startTime: text('start_time').notNull(), // HH:mm
-  endTime: text('end_time').notNull(), // HH:mm
-  purpose: text('purpose').notNull(),
-  status: bookingStatusEnum('status').notNull().default('pending'),
-  rejectionReason: text('rejection_reason'),
-  beforePhotoUrl: text('before_photo_url'),
-  afterPhotoUrl: text('after_photo_url'),
-  predictedLayout: text('predicted_layout'),
-  cvConfidence: doublePrecision('cv_confidence'),
-  inspectionStatus: inspectionStatusEnum('inspection_status')
-    .notNull()
-    .default('pending'),
-  inspectionNotes: text('inspection_notes'),
-  inspectedBy: text('inspected_by').references(() => users.id, {
-    onDelete: 'set null',
+export const bookings = pgTable(
+  'bookings',
+  {
+    id: text('id').primaryKey(),
+    roomId: text('room_id')
+      .notNull()
+      .references(() => rooms.id, { onDelete: 'restrict' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    bookingDate: date('booking_date', { mode: 'string' }).notNull(), // YYYY-MM-DD
+    startTime: text('start_time').notNull(), // HH:mm
+    endTime: text('end_time').notNull(), // HH:mm
+    purpose: text('purpose').notNull(),
+    status: bookingStatusEnum('status').notNull().default('pending'),
+    rejectionReason: text('rejection_reason'),
+    beforePhotoUrl: text('before_photo_url'),
+    afterPhotoUrl: text('after_photo_url'),
+    predictedLayout: text('predicted_layout'),
+    cvConfidence: doublePrecision('cv_confidence'),
+    inspectionStatus: inspectionStatusEnum('inspection_status')
+      .notNull()
+      .default('pending'),
+    inspectionNotes: text('inspection_notes'),
+    inspectedBy: text('inspected_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    inspectedAt: timestamp('inspected_at', { withTimezone: true }),
+    /**
+     * Durable submission identity: the opaque `Idempotency-Key` the client
+     * generated for this draft, scoped to the authenticated user. Nullable so
+     * legacy rows and pre-rollout writers keep working; a non-null pair
+     * `(user_id, idempotency_key)` is unique for the booking's lifetime.
+     */
+    idempotencyKey: text('idempotency_key'),
+    /**
+     * Normalized input identity of the submitted draft (room, civil date,
+     * times and trimmed purpose). A retry with the same key must match it
+     * exactly; a different input with the same key is a 409.
+     */
+    submissionFingerprint: text('submission_fingerprint'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    userKeyUnique: uniqueIndex('bookings_user_idempotency_key_uq').on(
+      table.userId,
+      table.idempotencyKey,
+    ),
   }),
-  inspectedAt: timestamp('inspected_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+);
 
 export const notifications = pgTable('notifications', {
   id: text('id').primaryKey(),
