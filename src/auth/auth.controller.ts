@@ -1,10 +1,11 @@
 import { Body, Controller, Get, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AuthUser, CurrentUser } from '../common/decorators/current-user.decorator';
+import { CurrentUser, type AuthUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import {
   LoginDto,
+  LogoutDto,
   RefreshTokenDto,
   RegisterDto,
   UpdatePreferencesDto,
@@ -17,7 +18,10 @@ export class AuthController {
 
   @Public()
   @Post('register')
-  @ApiOperation({ summary: 'Register new student or admin account' })
+  @ApiOperation({
+    summary:
+      'Register a new account (admin temporarily allowed for testing)',
+  })
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
@@ -39,11 +43,8 @@ export class AuthController {
   @ApiBearerAuth()
   @Post('logout')
   @ApiOperation({ summary: 'Revoke current access and refresh tokens' })
-  logout(
-    @CurrentUser() user: AuthUser,
-    @Body() body?: Partial<RefreshTokenDto>,
-  ) {
-    return this.authService.logout(user, body?.refreshToken);
+  logout(@CurrentUser() user: AuthUser, @Body() dto: LogoutDto) {
+    return this.authService.logout(user, dto.refreshToken);
   }
 
   @ApiBearerAuth()

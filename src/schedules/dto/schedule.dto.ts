@@ -43,11 +43,15 @@ export class CreateScheduleDto {
   dayOfWeek!: number;
 
   @ApiProperty({ example: '07:30' })
-  @Matches(/^\d{2}:\d{2}$/, { message: 'startTime must be HH:mm' })
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'startTime must be HH:mm (00:00-23:59)',
+  })
   startTime!: string;
 
   @ApiProperty({ example: '10:30' })
-  @Matches(/^\d{2}:\d{2}$/, { message: 'endTime must be HH:mm' })
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'endTime must be HH:mm (00:00-23:59)',
+  })
   endTime!: string;
 
   @ApiProperty({ example: 'Even Semester 2024/2025' })

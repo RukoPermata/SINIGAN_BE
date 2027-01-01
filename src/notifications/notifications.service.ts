@@ -3,6 +3,12 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { notifications } from '../database/schema';
 
+/**
+ * Executor for a notification write: the pool or a transaction handle, so a
+ * booking write and its notice commit or roll back together.
+ */
+export type NotificationExecutor = Pick<DatabaseService['db'], 'insert'>;
+
 export type NotificationType =
   | 'booking_created'
   | 'booking_approved'
@@ -15,14 +21,17 @@ export type NotificationType =
 export class NotificationsService {
   constructor(private readonly dbService: DatabaseService) {}
 
-  async create(params: {
-    userId: string;
-    bookingId?: string;
-    title: string;
-    message: string;
-    type: NotificationType;
-  }) {
-    const [created] = await this.dbService.db
+  async create(
+    params: {
+      userId: string;
+      bookingId?: string;
+      title: string;
+      message: string;
+      type: NotificationType;
+    },
+    executor: NotificationExecutor = this.dbService.db,
+  ) {
+    const [created] = await executor
       .insert(notifications)
       .values({
         id: `notif-${Bun.randomUUIDv7()}`,

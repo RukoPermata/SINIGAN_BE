@@ -1,7 +1,6 @@
 import 'reflect-metadata';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
-import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
   FastifyAdapter,
@@ -9,6 +8,7 @@ import {
 } from '@nestjs/platform-fastify';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { configureHttpApp } from './common/http-setup';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -16,33 +16,7 @@ async function bootstrap() {
     new FastifyAdapter({ logger: true }),
   );
 
-  await app.register(helmet, {
-    contentSecurityPolicy: false,
-  });
-
-  await app.register(multipart, {
-    limits: {
-      fileSize: 10 * 1024 * 1024, // 10 MB
-    },
-  });
-
-  app.enableCors({
-    origin: process.env.CORS_ORIGIN ?? '*',
-    credentials: true,
-  });
-
-  app.setGlobalPrefix('api/v1');
-
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-      transformOptions: {
-        enableImplicitConversion: true,
-      },
-    }),
-  );
+  await configureHttpApp(app);
 
   const swaggerConfig = new DocumentBuilder()
     .setTitle('SINI-GAN API')
