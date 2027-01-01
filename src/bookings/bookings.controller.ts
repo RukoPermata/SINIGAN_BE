@@ -85,7 +85,10 @@ export class BookingsController {
   }
 
   @Patch(':id/photos')
-  @ApiOperation({ summary: 'Update before/after photo URLs (triggers CV on after)' })
+  @ApiOperation({
+    summary:
+      'Update before/after photo URLs (uses on-device CV when provided, else triggers server CV on after)',
+  })
   updatePhotos(
     @Param('id') id: string,
     @Body() dto: UpdateBookingPhotosDto,
@@ -97,22 +100,49 @@ export class BookingsController {
   @Post(':id/photos/upload')
   @ApiConsumes('multipart/form-data')
   @ApiQuery({ name: 'type', enum: ['before', 'after'], required: true })
+  @ApiQuery({ name: 'predictedLayout', required: false, type: String })
+  @ApiQuery({ name: 'cvConfidence', required: false, type: Number })
   @ApiBody({
     schema: {
       type: 'object',
       properties: { file: { type: 'string', format: 'binary' } },
     },
   })
-  @ApiOperation({ summary: 'Upload before/after photo to S3/MinIO (triggers CV on after)' })
+  @ApiOperation({
+    summary:
+      'Upload before/after photo to S3/MinIO (uses on-device CV query params when provided)',
+  })
   async uploadPhoto(
     @Param('id') id: string,
     @Query('type') type: 'before' | 'after',
+    @Query('predictedLayout') predictedLayoutRaw: string | undefined,
+    @Query('cvConfidence') cvConfidenceRaw: string | undefined,
     @Req() req: FastifyRequest,
     @CurrentUser() user: AuthUser,
   ) {
     if (type !== 'before' && type !== 'after') {
       throw new BadRequestException('type query must be "before" or "after"');
     }
+
+    let predictedLayout: string | undefined;
+    if (predictedLayoutRaw !== undefined) {
+      const trimmed = predictedLayoutRaw.trim();
+      if (trimmed.length === 0) {
+        throw new BadRequestException('predictedLayout must not be blank');
+      }
+      predictedLayout = trimmed;
+    }
+
+    let cvConfidence: number | undefined;
+    if (cvConfidenceRaw !== undefined) {
+      const trimmed = cvConfidenceRaw.trim();
+      const parsed = trimmed.length === 0 ? Number.NaN : Number(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+        throw new BadRequestException('cvConfidence must be between 0 and 1');
+      }
+      cvConfidence = parsed;
+    }
+
     const file = await (req as unknown as { file: () => Promise<any> }).file();
     if (!file) {
       throw new BadRequestException('No file uploaded');
@@ -121,7 +151,14 @@ export class BookingsController {
       throw new BadRequestException('Only image files are allowed');
     }
     const buffer = await file.toBuffer();
-    return this.bookingsService.uploadPhoto(id, type, buffer, file.mimetype, user);
+    return this.bookingsService.uploadPhoto(
+      id,
+      type,
+      buffer,
+      file.mimetype,
+      user,
+      { predictedLayout, cvConfidence },
+    );
   }
 
   @Roles('admin')

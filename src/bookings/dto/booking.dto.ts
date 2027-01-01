@@ -3,9 +3,12 @@ import { Transform } from 'class-transformer';
 import {
   IsIn,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
+  Max,
+  Min,
   ValidateIf,
 } from 'class-validator';
 
@@ -74,6 +77,34 @@ export class UpdateBookingPhotosDto {
   @IsOptional()
   @IsString()
   afterPhotoUrl?: string;
+
+  @ApiPropertyOptional({
+    example: 'Normal',
+    description:
+      'Optional layout/condition prediction computed on-device (e.g. Normal, Non_Normal, Standard). When supplied, the backend saves it directly instead of calling the server CV/mock fallback.',
+  })
+  @Transform(({ obj, key }) => (obj as Record<string, unknown>)[key])
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsString({ message: 'predictedLayout must be a string' })
+  @Matches(/\S/, { message: 'predictedLayout must not be blank' })
+  predictedLayout?: string;
+
+  @ApiPropertyOptional({
+    example: 0.892,
+    minimum: 0,
+    maximum: 1,
+    description:
+      'Optional confidence score (0.0 to 1.0) computed on-device alongside predictedLayout.',
+  })
+  @Transform(({ obj, key }) => (obj as Record<string, unknown>)[key])
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsNumber(
+    { allowNaN: false, allowInfinity: false },
+    { message: 'cvConfidence must be a finite number' },
+  )
+  @Min(0, { message: 'cvConfidence must be between 0 and 1' })
+  @Max(1, { message: 'cvConfidence must be between 0 and 1' })
+  cvConfidence?: number;
 }
 
 export class InspectBookingDto {

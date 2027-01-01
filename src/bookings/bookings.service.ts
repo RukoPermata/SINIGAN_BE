@@ -467,11 +467,26 @@ export class BookingsService {
     // Owner/admin access and the 404 keep their existing rules.
     const existing = await this.findOne(id, user);
 
-    // CV work happens before the transaction: no external call runs inside a
-    // database transaction.
-    let predictedLayout = existing.predictedLayout;
-    let cvConfidence = existing.cvConfidence;
-    if (dto.afterPhotoUrl) {
+    // Client-supplied on-device CV results are stored directly without
+    // overwriting them with the server CV/mock fallback. External CV work
+    // only runs when an after photo is written with no client prediction.
+    const suppliedPredictedLayout =
+      dto.predictedLayout !== undefined ? dto.predictedLayout.trim() : undefined;
+    const suppliedCvConfidence = dto.cvConfidence;
+    const hasClientCv =
+      suppliedPredictedLayout !== undefined ||
+      suppliedCvConfidence !== undefined;
+
+    let predictedLayout =
+      suppliedPredictedLayout !== undefined
+        ? suppliedPredictedLayout
+        : existing.predictedLayout;
+    let cvConfidence =
+      suppliedCvConfidence !== undefined
+        ? suppliedCvConfidence
+        : existing.cvConfidence;
+
+    if (dto.afterPhotoUrl && !hasClientCv) {
       const [room] = await this.dbService.db
         .select({ targetLayout: rooms.targetLayout })
         .from(rooms)
@@ -600,6 +615,7 @@ export class BookingsService {
     buffer: Buffer,
     mimetype: string,
     user: AuthUser,
+    cvResult?: { predictedLayout?: string; cvConfidence?: number },
   ) {
     await this.findOne(id, user);
     // The storage call is outside the transaction, and the photo write below
@@ -614,7 +630,17 @@ export class BookingsService {
 
     return this.updatePhotos(
       id,
-      type === 'before' ? { beforePhotoUrl: url } : { afterPhotoUrl: url },
+      type === 'before'
+        ? { beforePhotoUrl: url }
+        : {
+            afterPhotoUrl: url,
+            ...(cvResult?.predictedLayout !== undefined
+              ? { predictedLayout: cvResult.predictedLayout }
+              : {}),
+            ...(cvResult?.cvConfidence !== undefined
+              ? { cvConfidence: cvResult.cvConfidence }
+              : {}),
+          },
       user,
     );
   }
