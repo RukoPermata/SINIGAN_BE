@@ -1,6 +1,5 @@
 import {
   ConflictException,
-  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -92,11 +91,10 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto) {
-    if (dto.role === 'admin') {
-      throw new ForbiddenException(
-        'Admin accounts are provisioned internally and cannot be self-registered',
-      );
-    }
+    // TODO(revert-before-submit): Admin self-registration is temporarily
+    // enabled for testing only. Restore ForbiddenException + hardcoded
+    // `role: 'student'` before final submission.
+    const role = dto.role ?? 'student';
 
     const existing = await this.dbService.db
       .select({ id: users.id })
@@ -125,7 +123,7 @@ export class AuthService {
         identityNumber: dto.identityNumber.trim(),
         email: dto.email.toLowerCase().trim(),
         passwordHash,
-        role: 'student',
+        role,
         program: dto.program?.trim() ?? null,
         unit: dto.unit?.trim() ?? null,
       })
